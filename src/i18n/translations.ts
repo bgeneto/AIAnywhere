@@ -78,6 +78,10 @@ export interface Translations {
     language: string;
     languageOptional: string;
     imageSize: string;
+    customSize: string;
+    width: string;
+    height: string;
+    sizeHint: string;
     quality: string;
     style: string;
     writingTone: string;
@@ -288,6 +292,10 @@ export interface Translations {
     warning: string;
     info: string;
     configSaved: string;
+    fileSaved: string;
+    fileSaveFailed: string;
+    openFolder: string;
+    openFolderFailed: string;
     configSaveFailed: string;
     connectionSuccess: string;
     connectionFailed: string;
@@ -305,6 +313,8 @@ export interface Translations {
     apiForbiddenErrorDesc: string;
     apiNotFoundError: string;
     apiNotFoundErrorDesc: string;
+    apiBadRequestError: string;
+    apiBadRequestErrorDesc: string;
     apiMethodNotAllowedError: string;
     apiMethodNotAllowedErrorDesc: string;
     apiRateLimitError: string;
@@ -468,6 +478,10 @@ export const translations: Record<Language, Translations> = {
       language: 'Language',
       languageOptional: 'Language (optional)',
       imageSize: 'Image Size',
+      customSize: 'Custom…',
+      width: 'Width',
+      height: 'Height',
+      sizeHint: 'multiples of 16',
       quality: 'Quality',
       style: 'Style',
       writingTone: 'Writing Tone',
@@ -675,6 +689,10 @@ export const translations: Record<Language, Translations> = {
       warning: 'Warning',
       info: 'Info',
       configSaved: 'Configuration saved successfully',
+      fileSaved: 'File saved',
+      fileSaveFailed: 'Could not save the file',
+      openFolder: 'Open folder',
+      openFolderFailed: 'Could not open the folder',
       configSaveFailed: 'Failed to save configuration',
       connectionSuccess: 'API connection successful',
       connectionFailed: 'API connection failed',
@@ -692,6 +710,8 @@ export const translations: Record<Language, Translations> = {
       apiForbiddenErrorDesc: 'You don\'t have permission to access this resource. Check your API key permissions.',
       apiNotFoundError: 'Not Found',
       apiNotFoundErrorDesc: 'The server did not find the requested resource. Check the API URL, the model and, for speech, the voice.',
+      apiBadRequestError: 'Request Rejected',
+      apiBadRequestErrorDesc: 'The API server rejected this request',
       apiMethodNotAllowedError: 'Feature Not Supported',
       apiMethodNotAllowedErrorDesc: 'This feature (e.g., TTS, STT, Image) is not supported by your current API provider. Try a different provider or endpoint.',
       apiRateLimitError: 'Rate Limit Exceeded',
@@ -851,6 +871,10 @@ export const translations: Record<Language, Translations> = {
       language: 'Idioma',
       languageOptional: 'Idioma (opcional)',
       imageSize: 'Tamanho da Imagem',
+      customSize: 'Personalizado…',
+      width: 'Largura',
+      height: 'Altura',
+      sizeHint: 'múltiplos de 16',
       quality: 'Qualidade',
       style: 'Estilo',
       writingTone: 'Tom da Escrita',
@@ -1058,6 +1082,10 @@ export const translations: Record<Language, Translations> = {
       warning: 'Aviso',
       info: 'Informação',
       configSaved: 'Configuração salva com sucesso',
+      fileSaved: 'Arquivo salvo',
+      fileSaveFailed: 'Não foi possível salvar o arquivo',
+      openFolder: 'Abrir pasta',
+      openFolderFailed: 'Não foi possível abrir a pasta',
       configSaveFailed: 'Falha ao salvar configuração',
       connectionSuccess: 'Conexão com API bem-sucedida',
       connectionFailed: 'Falha na conexão com API',
@@ -1069,6 +1097,8 @@ export const translations: Record<Language, Translations> = {
       apiForbiddenErrorDesc: 'Você não tem permissão para acessar este recurso. Verifique as permissões da sua chave de API.',
       apiNotFoundError: 'Não Encontrado',
       apiNotFoundErrorDesc: 'O servidor não encontrou o recurso solicitado. Verifique a URL da API, o modelo e, no caso de fala, a voz.',
+      apiBadRequestError: 'Requisição Rejeitada',
+      apiBadRequestErrorDesc: 'O servidor da API rejeitou esta requisição',
       apiMethodNotAllowedError: 'Recurso Não Suportado',
       apiMethodNotAllowedErrorDesc: 'Este recurso (ex: TTS, STT, Imagem) não é suportado pelo seu provedor de API atual. Tente um provedor ou endpoint diferente.',
       apiRateLimitError: 'Limite de Requisições Excedido',

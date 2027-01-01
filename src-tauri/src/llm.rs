@@ -12,7 +12,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use tauri::{AppHandle, Emitter};
 
-use crate::config::Configuration;
+use crate::config::{Configuration, GeminiVoice};
 use crate::custom_tasks::CustomTasksManager;
 use crate::history::HistoryManager;
 use crate::operations::OperationType;
@@ -574,11 +574,6 @@ impl LlmService {
             .map(|s| s.as_str())
             .unwrap_or("512x512");
         let size = extract_size_dimensions(size_string);
-        let quality = request
-            .options
-            .get("quality")
-            .map(|s| s.as_str())
-            .unwrap_or("standard");
         let style = request
             .options
             .get("style")
@@ -591,7 +586,6 @@ impl LlmService {
             "model": model,
             "prompt": request.prompt,
             "size": size,
-            "quality": quality,
             "style": style,
             "response_format": "url",
             "n": 1
@@ -818,125 +812,114 @@ impl LlmService {
             );
         }
 
-        let voice = request
-            .options
-            .get("voice")
-            .map(|s| s.as_str())
-            .unwrap_or("alloy");
-        let speed: f32 = request
-            .options
-            .get("speed")
-            .and_then(|s| s.parse::<f32>().ok())
-            .unwrap_or(1.0_f32)
-            .clamp(0.25_f32, 2.0_f32);
-        let format = request
-            .options
-            .get("format")
-            .map(|s| s.as_str())
-            .unwrap_or("mp3");
-        let language = request
-            .options
-            .get("language")
-            .map(|s| s.as_str())
-            .unwrap_or("pt");
+        let body = build_tts_body(
+            model,
+            &request.prompt,
+            &request.options,
+            &self.config.gemini_voices,
+        );
 
-        let body = json!({
-            "model": model,
-            "input": request.prompt,
-            "voice": voice,
-            "response_format": format,
-            "speed": speed,
-            "language": language
-        });
-
-        let url = self.build_api_url("/audio/speech");
-
-        if self.config.enable_debug_logging {
-            println!("--- Text to Speech Request ---");
-            println!("Config API Base URL: {}", self.config.api_base_url);
-            println!("Final URL: POST {}", url);
-            println!(
-                "Body: {}",
-                serde_json::to_string_pretty(&body).unwrap_or_default()
-            );
-            println!("------------------------------");
-        }
-
-        let response = self
-            .client
-            .post(&url)
-            .header(
-                "Authorization",
-                format!("Bearer {}", self.config.get_api_key()),
-            )
-            .header("Content-Type", "application/json")
-            .json(&body)
-            .send()
-            .await;
-
-        match response {
-            Ok(resp) => {
-                let status = resp.status();
+        let (bytes, requested) = match self.request_speech(body).await {
+            Ok(audio) => audio,
+            Err(e) => {
                 if self.config.enable_debug_logging {
-                    println!("--- Text to Speech Response ---");
-                    println!("Status: {}", status);
+                    println!("{}", e);
+                    println!("-------------------------------");
                 }
+                return LlmResponse::error(e);
+            }
+        };
+        let format = audio_format(&bytes, &requested);
 
-                if !status.is_success() {
-                    let error_text = resp.text().await.unwrap_or_default();
-                    if self.config.enable_debug_logging {
-                        println!("Error Body: {}", error_text);
-                        println!("-------------------------------");
-                    }
-                    return LlmResponse::error(format!(
-                        "TTS Error (status {}): {}",
-                        status.as_u16(),
-                        if error_text.is_empty() {
-                            status.canonical_reason().unwrap_or("Unknown error")
-                        } else {
-                            &error_text
-                        }
-                    ));
+        // Save audio to media folder and return file path
+        match HistoryManager::save_audio(&bytes, format) {
+            Ok(file_path) => {
+                if self.config.enable_debug_logging {
+                    println!("Saved audio to: {}", file_path);
                 }
-
-                match resp.bytes().await {
-                    Ok(bytes) => {
-                        if self.config.enable_debug_logging {
-                            println!("Received {} bytes of audio data", bytes.len());
-                            println!("-------------------------------");
-                        }
-                        // Save audio to media folder and return file path
-                        match HistoryManager::save_audio(&bytes, format) {
-                            Ok(file_path) => {
-                                if self.config.enable_debug_logging {
-                                    println!("Saved audio to: {}", file_path);
-                                }
-                                LlmResponse::audio(file_path, format.to_string())
-                            }
-                            Err(e) => {
-                                if self.config.enable_debug_logging {
-                                    println!("Failed to save audio: {}", e);
-                                }
-                                LlmResponse::error(format!("Failed to save audio: {}", e))
-                            }
-                        }
-                    }
-                    Err(e) => {
-                        if self.config.enable_debug_logging {
-                            println!("Failed to read audio data: {}", e);
-                            println!("-------------------------------");
-                        }
-                        LlmResponse::error(format!("Failed to read audio data: {}", e))
-                    }
-                }
+                LlmResponse::audio(file_path, format.to_string())
             }
             Err(e) => {
                 if self.config.enable_debug_logging {
-                    println!("Request Failed: {}", e);
+                    println!("Failed to save audio: {}", e);
+                }
+                LlmResponse::error(format!("Failed to save audio: {}", e))
+            }
+        }
+    }
+
+    /// Send a speech request. Returns the audio and the `response_format` that produced it.
+    async fn request_speech(&self, mut body: Value) -> Result<(Vec<u8>, String), String> {
+        let url = self.build_api_url("/audio/speech");
+
+        loop {
+            if self.config.enable_debug_logging {
+                println!("--- Text to Speech Request ---");
+                println!("Config API Base URL: {}", self.config.api_base_url);
+                println!("Final URL: POST {}", url);
+                println!(
+                    "Body: {}",
+                    serde_json::to_string_pretty(&body).unwrap_or_default()
+                );
+                println!("------------------------------");
+            }
+
+            let response = self
+                .client
+                .post(&url)
+                .header(
+                    "Authorization",
+                    format!("Bearer {}", self.config.get_api_key()),
+                )
+                .header("Content-Type", "application/json")
+                .json(&body)
+                .send()
+                .await
+                .map_err(|e| format!("Request failed: {}", e))?;
+
+            let status = response.status();
+            if self.config.enable_debug_logging {
+                println!("--- Text to Speech Response ---");
+                println!("Status: {}", status);
+            }
+
+            if status.is_success() {
+                let bytes = response
+                    .bytes()
+                    .await
+                    .map_err(|e| format!("Failed to read audio data: {}", e))?;
+                if self.config.enable_debug_logging {
+                    println!("Received {} bytes of audio data", bytes.len());
                     println!("-------------------------------");
                 }
-                LlmResponse::error(format!("Request failed: {}", e))
+                let format = body["response_format"].as_str().unwrap_or("mp3");
+                return Ok((bytes.to_vec(), format.to_string()));
             }
+
+            let error_text = response.text().await.unwrap_or_default();
+            if self.config.enable_debug_logging {
+                println!("Error Body: {}", error_text);
+                println!("-------------------------------");
+            }
+
+            // Gemini models under other aliases also reject compressed formats
+            if status == reqwest::StatusCode::BAD_REQUEST
+                && error_text.contains("response_format")
+                && body["response_format"] != "wav"
+            {
+                body["response_format"] = json!("wav");
+                continue;
+            }
+
+            return Err(format!(
+                "TTS Error (status {}): {}",
+                status.as_u16(),
+                if error_text.is_empty() {
+                    status.canonical_reason().unwrap_or("Unknown error")
+                } else {
+                    &error_text
+                }
+            ));
         }
     }
 
@@ -1037,11 +1020,163 @@ impl LlmService {
         }
     }
 
+    /// Fetch Google's voices through LiteLLM's Gemini pass-through
+    pub async fn get_gemini_voices(&self) -> Result<Vec<GeminiVoice>, String> {
+        let url = gemini_voices_url(&self.config.api_base_url);
+        let mut voices: Vec<GeminiVoice> = Vec::new();
+        let mut page_token = String::new();
+
+        for _ in 0..10 {
+            if self.config.enable_debug_logging {
+                println!("--- Fetching Gemini Voices ---");
+                println!("Final URL: GET {}", url);
+            }
+
+            let mut query = vec![("page_size", "1000")];
+            if !page_token.is_empty() {
+                query.push(("page_token", page_token.as_str()));
+            }
+
+            // LiteLLM reads its own key from Google's header
+            let response = self
+                .client
+                .get(&url)
+                .query(&query)
+                .header("x-goog-api-key", self.config.get_api_key())
+                .timeout(std::time::Duration::from_secs(10))
+                .send()
+                .await
+                .map_err(|e| format!("Request failed: {}", e))?;
+
+            let status = response.status();
+            if self.config.enable_debug_logging {
+                println!("Status: {}", status);
+            }
+            if !status.is_success() {
+                return Err(format!("Failed to fetch Gemini voices ({})", status));
+            }
+
+            let json: Value = response
+                .json()
+                .await
+                .map_err(|e| format!("Failed to parse Gemini voices: {}", e))?;
+            for voice in parse_gemini_voices(&json) {
+                if !voices.iter().any(|v| v.id == voice.id) {
+                    voices.push(voice);
+                }
+            }
+
+            page_token = ["next_page_token", "nextPageToken"]
+                .iter()
+                .find_map(|key| json.get(key)?.as_str())
+                .unwrap_or_default()
+                .to_string();
+            if page_token.is_empty() {
+                break;
+            }
+        }
+
+        // The API is in beta: an unreadable answer must not replace the saved list
+        if voices.is_empty() {
+            return Err("No Gemini voices in the response".to_string());
+        }
+        Ok(voices)
+    }
+
     /// Test API connection
     pub async fn test_connection(&self) -> Result<(), String> {
         self.get_models().await?;
         Ok(())
     }
+}
+
+fn is_gemini_model(model: &str) -> bool {
+    model.to_lowercase().contains("gemini")
+}
+
+/// Build the body of a speech request
+fn build_tts_body(
+    model: &str,
+    input: &str,
+    options: &HashMap<String, String>,
+    gemini_voices: &[GeminiVoice],
+) -> Value {
+    let option = |key: &str| options.get(key).map(|s| s.as_str());
+    let voice = option("voice").unwrap_or("alloy");
+
+    // Google only returns wav/pcm, has no speed setting and detects the language itself
+    if is_gemini_model(model) {
+        return json!({
+            "model": model,
+            "input": input,
+            "voice": gemini_voice(voice, gemini_voices),
+            "response_format": "wav"
+        });
+    }
+
+    let speed: f32 = option("speed")
+        .and_then(|s| s.parse::<f32>().ok())
+        .unwrap_or(1.0_f32)
+        .clamp(0.25_f32, 2.0_f32);
+
+    json!({
+        "model": model,
+        "input": input,
+        "voice": voice,
+        "response_format": option("format").unwrap_or("mp3"),
+        "speed": speed,
+        "language": option("language").unwrap_or("pt")
+    })
+}
+
+/// Regional voices (id prefixed by their language) need the language code. Studio
+/// voices are multilingual and must be sent as a plain name.
+fn gemini_voice(id: &str, voices: &[GeminiVoice]) -> Value {
+    let lower_id = id.to_lowercase();
+    let regional = voices.iter().find(|v| {
+        v.id == id
+            && !v.language_code.is_empty()
+            && lower_id.starts_with(&format!("{}-", v.language_code.to_lowercase()))
+    });
+    match regional {
+        Some(v) => json!({"name": id, "language_code": v.language_code}),
+        None => json!(id),
+    }
+}
+
+/// The format of the audio actually received, which may differ from the one requested
+fn audio_format<'a>(bytes: &[u8], requested: &'a str) -> &'a str {
+    if bytes.starts_with(b"RIFF") && bytes.get(8..12) == Some(b"WAVE".as_slice()) {
+        "wav"
+    } else {
+        requested
+    }
+}
+
+/// LiteLLM serves the pass-through at the gateway root, not under /v1
+fn gemini_voices_url(base: &str) -> String {
+    let base = base.trim_end_matches('/');
+    let root = base.strip_suffix("/v1").unwrap_or(base);
+    format!("{}/gemini/v1beta/voices", root)
+}
+
+/// Extract the prebuilt voices from a page of Google's voice list
+fn parse_gemini_voices(json: &Value) -> Vec<GeminiVoice> {
+    let voices = json["voices"].as_array().into_iter().flatten();
+    voices
+        .filter_map(|entry| {
+            let text = |key: &str| entry[key].as_str().unwrap_or_default().trim().to_string();
+            let kind = text("type");
+            let voice = GeminiVoice {
+                id: text("id"),
+                language_code: text("language_code"),
+                name: text("display_name"),
+                gender: text("gender"),
+            };
+            let prebuilt = kind.is_empty() || kind.eq_ignore_ascii_case("prebuilt");
+            (prebuilt && !voice.id.is_empty()).then_some(voice)
+        })
+        .collect()
 }
 
 /// Get the generated image as a URL. Servers may ignore `response_format` and
@@ -1152,6 +1287,9 @@ fn parse_voices(json: &Value) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::io::{BufRead, BufReader, Read, Write};
+    use std::net::TcpListener;
+    use std::sync::mpsc::{channel, Receiver};
 
     #[test]
     fn test_parse_voices_mistral() {
@@ -1242,5 +1380,226 @@ mod tests {
         for code in [400, 404, 405, 422] {
             assert!(!temporary(code), "{}", code);
         }
+    }
+
+    fn gemini(id: &str, language_code: &str) -> GeminiVoice {
+        GeminiVoice {
+            id: id.to_string(),
+            language_code: language_code.to_string(),
+            name: String::new(),
+            gender: String::new(),
+        }
+    }
+
+    fn tts_options(voice: &str) -> HashMap<String, String> {
+        [
+            ("voice", voice),
+            ("speed", "9"),
+            ("format", "opus"),
+            ("language", "en"),
+        ]
+        .into_iter()
+        .map(|(k, v)| (k.to_string(), v.to_string()))
+        .collect()
+    }
+
+    #[test]
+    fn test_is_gemini_model() {
+        assert!(is_gemini_model("gemini-tts-fast"));
+        assert!(is_gemini_model("vertex/Gemini-TTS"));
+        assert!(!is_gemini_model("tts-1-hd"));
+    }
+
+    #[test]
+    fn test_build_tts_body_gemini() {
+        let voices = [gemini("Kore", "en-US"), gemini("pt-br-training-9", "pt-BR")];
+        let body = |voice| build_tts_body("gemini-tts-fast", "Oi", &tts_options(voice), &voices);
+        let expected = |voice: Value| json!({"model": "gemini-tts-fast", "input": "Oi", "voice": voice, "response_format": "wav"});
+
+        // Plain name when not cached, and for multilingual voices despite their language
+        assert_eq!(body("Puck"), expected(json!("Puck")));
+        assert_eq!(body("Kore"), expected(json!("Kore")));
+        assert_eq!(
+            body("pt-br-training-9"),
+            expected(json!({"name": "pt-br-training-9", "language_code": "pt-BR"}))
+        );
+    }
+
+    #[test]
+    fn test_build_tts_body_other_models() {
+        let voices = [gemini("pt-br-training-9", "pt-BR")];
+        assert_eq!(
+            build_tts_body("tts-1", "Hi", &tts_options("pt-br-training-9"), &voices),
+            json!({"model": "tts-1", "input": "Hi", "voice": "pt-br-training-9", "response_format": "opus", "speed": 2.0, "language": "en"})
+        );
+        assert_eq!(
+            build_tts_body("tts-1", "Hi", &HashMap::new(), &[]),
+            json!({"model": "tts-1", "input": "Hi", "voice": "alloy", "response_format": "mp3", "speed": 1.0, "language": "pt"})
+        );
+    }
+
+    #[test]
+    fn test_audio_format() {
+        assert_eq!(audio_format(b"RIFF\0\0\0\0WAVEfmt ", "mp3"), "wav");
+        assert_eq!(audio_format(b"RIFF\0\0\0\0WEBP", "mp3"), "mp3");
+        assert_eq!(audio_format(b"ID3", "mp3"), "mp3");
+        assert_eq!(audio_format(b"", "wav"), "wav");
+    }
+
+    #[test]
+    fn test_gemini_voices_url() {
+        let expected = "http://host:4000/gemini/v1beta/voices";
+        for base in [
+            "http://host:4000",
+            "http://host:4000/",
+            "http://host:4000/v1",
+            "http://host:4000/v1/",
+        ] {
+            assert_eq!(gemini_voices_url(base), expected, "{}", base);
+        }
+    }
+
+    #[test]
+    fn test_parse_gemini_voices() {
+        // First entry as returned by Google through LiteLLM
+        let json = json!({"voices": [
+            {"id": "pt-br-advisor-1", "type": "prebuilt", "display_name": "Authoritative Advisor 1", "language_code": "pt-BR", "region_code": "BR", "accent": "Brazilian Portuguese", "persona": "High-Trust Advisor / Authoritative Advisor (Lawyer)", "context": "Enterprise Agent", "gender": "female", "pitch": "medium", "description": "41-year-old Lawyer from Brazil."},
+            {"id": "Kore"},
+            {"id": "mine", "type": "prompted"},
+            {"id": " "},
+            {},
+            "Puck"
+        ]});
+        assert_eq!(
+            parse_gemini_voices(&json),
+            vec![
+                GeminiVoice {
+                    name: "Authoritative Advisor 1".to_string(),
+                    gender: "female".to_string(),
+                    ..gemini("pt-br-advisor-1", "pt-BR")
+                },
+                gemini("Kore", ""),
+            ]
+        );
+        assert!(parse_gemini_voices(&json!({"voices": "Kore"})).is_empty());
+        assert!(parse_gemini_voices(&json!(null)).is_empty());
+    }
+
+    /// Answer one connection per response, reporting each request received
+    fn mock_server(responses: Vec<(u16, &'static str)>) -> (LlmService, Receiver<String>) {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let config = Configuration {
+            api_base_url: format!("http://{}/v1", listener.local_addr().unwrap()),
+            plaintext_api_key: Some("test-key".to_string()),
+            ..Default::default()
+        };
+        let (sender, requests) = channel();
+
+        std::thread::spawn(move || {
+            for (status, body) in responses {
+                let mut reader = BufReader::new(listener.accept().unwrap().0);
+                let mut request = String::new();
+                let mut length = 0;
+                loop {
+                    let mut line = String::new();
+                    if reader.read_line(&mut line).unwrap() == 0 || line == "\r\n" {
+                        break;
+                    }
+                    let header = line.to_ascii_lowercase();
+                    if let Some(value) = header.strip_prefix("content-length:") {
+                        length = value.trim().parse().unwrap();
+                    }
+                    request.push_str(&line);
+                }
+                let mut content = vec![0; length];
+                reader.read_exact(&mut content).unwrap();
+                request.push_str(&String::from_utf8_lossy(&content));
+                sender.send(request).unwrap();
+
+                let response = format!(
+                    "HTTP/1.1 {} Mock\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    status,
+                    body.len(),
+                    body
+                );
+                reader.get_mut().write_all(response.as_bytes()).unwrap();
+            }
+        });
+
+        (LlmService::new(config), requests)
+    }
+
+    #[tokio::test]
+    async fn test_speech_retries_as_wav() {
+        let (service, requests) = mock_server(vec![
+            (400, "response_format='mp3' is not supported"),
+            (200, "audio"),
+        ]);
+        let audio = service
+            .request_speech(json!({"response_format": "mp3"}))
+            .await;
+        assert_eq!(audio, Ok((b"audio".to_vec(), "wav".to_string())));
+
+        let requests: Vec<String> = requests.try_iter().collect();
+        assert_eq!(requests.len(), 2);
+        assert!(requests[0].contains(r#""response_format":"mp3""#));
+        assert!(requests[1].contains(r#""response_format":"wav""#));
+    }
+
+    #[tokio::test]
+    async fn test_speech_retries_only_once() {
+        let (service, requests) = mock_server(vec![
+            (400, "bad response_format"),
+            (400, "response_format still bad"),
+            (200, "audio"),
+        ]);
+        let error = service
+            .request_speech(json!({"response_format": "mp3"}))
+            .await;
+        assert_eq!(
+            error,
+            Err("TTS Error (status 400): response_format still bad".to_string())
+        );
+        assert_eq!(requests.try_iter().count(), 2);
+    }
+
+    #[tokio::test]
+    async fn test_get_gemini_voices_pages() {
+        let (service, requests) = mock_server(vec![
+            (
+                200,
+                r#"{"voices": [{"id": "Kore"}], "next_page_token": "a b&"}"#,
+            ),
+            (
+                200,
+                r#"{"voices": [{"id": "Kore"}, {"id": "Puck"}], "nextPageToken": ""}"#,
+            ),
+        ]);
+        assert_eq!(
+            service.get_gemini_voices().await,
+            Ok(vec![gemini("Kore", ""), gemini("Puck", "")])
+        );
+
+        let requests: Vec<String> = requests.try_iter().collect();
+        assert_eq!(requests.len(), 2);
+        assert!(requests[0].starts_with("GET /gemini/v1beta/voices?page_size=1000 "));
+        assert!(
+            requests[1].starts_with("GET /gemini/v1beta/voices?page_size=1000&page_token=a+b%26 ")
+        );
+        for request in requests {
+            assert!(request.contains("x-goog-api-key: test-key"));
+        }
+    }
+
+    #[tokio::test]
+    async fn test_get_gemini_voices_error() {
+        let (service, _requests) = mock_server(vec![(404, "")]);
+        assert_eq!(
+            service.get_gemini_voices().await,
+            Err("Failed to fetch Gemini voices (404 Not Found)".to_string())
+        );
+
+        let (service, _requests) = mock_server(vec![(200, r#"{"items": [{"id": "Kore"}]}"#)]);
+        assert!(service.get_gemini_voices().await.is_err());
     }
 }

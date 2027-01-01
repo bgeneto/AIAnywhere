@@ -7,6 +7,7 @@ export interface ToastMessage {
   type: ToastType;
   title: string;
   message?: string;
+  action?: { label: string; onClick: () => void };
 }
 
 interface ToastProps {
@@ -109,9 +110,20 @@ const Toast: React.FC<ToastProps> = ({ toast, onClose, duration = 2500 }) => {
       {/* Toast content */}
       <div className="flex gap-3 items-start p-4">
         <span className={`text-xl shrink-0 ${iconColors[toast.type]}`}>{icons[toast.type]}</span>
-        <div className="flex-1">
+        <div className="flex-1 min-w-0 break-words">
           <div className={`font-semibold ${titleColors[toast.type]}`}>{toast.title}</div>
           {toast.message && <div className="text-sm mt-1 text-slate-600 dark:text-slate-300">{toast.message}</div>}
+          {toast.action && (
+            <button
+              onClick={() => {
+                toast.action?.onClick();
+                onClose(toast.id);
+              }}
+              className="mt-2 text-sm font-medium text-blue-600 dark:text-blue-400 hover:underline"
+            >
+              📂 {toast.action.label}
+            </button>
+          )}
         </div>
         <button
           onClick={() => onClose(toast.id)}

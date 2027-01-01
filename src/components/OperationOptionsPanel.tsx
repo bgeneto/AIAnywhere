@@ -1,7 +1,9 @@
 import { useApp } from '../context/AppContext';
 import { useI18n } from '../i18n';
 import { OperationOption } from '../types';
-import { getVoiceLabel } from '../utils/ttsVoices';
+import { CustomSizeInput } from './CustomSizeInput';
+import { getMegapixels, loadCustomSize, saveCustomSize, toCustomSize } from '../utils/imageSize';
+import { filterVoicesByLanguage, getVoiceLabel, isGeminiModel } from '../utils/ttsVoices';
 
 // Mapping from option keys to translation keys
 const optionKeyToTranslationKey: Record<string, string> = {
@@ -111,13 +113,44 @@ const languageCodeToKey: Record<string, keyof typeof import('../i18n/translation
   'Spanish': 'spanish',
 };
 
+const CUSTOM_SIZE = '__custom__';
+
 export function OperationOptionsPanel() {
-  const { selectedOperation, operationOptions, setOperationOption } = useApp();
-  const { t } = useI18n();
+  const { config, selectedOperation, operationOptions, setOperationOption } = useApp();
+  const { t, language: uiLanguage } = useI18n();
 
   if (!selectedOperation || selectedOperation.options.length === 0) {
     return null;
   }
+
+  const geminiVoices = config?.geminiVoices ?? [];
+  const isGeminiTts = selectedOperation.type === 'textToSpeech' && isGeminiModel(config?.ttsModel ?? '');
+  const language = operationOptions.language
+    || selectedOperation.options.find(o => o.key === 'language')?.defaultValue
+    || '';
+
+  // Gemini has regional voices, so its voice list follows the selected language
+  const getOptionValues = (option: OperationOption, lang: string): string[] =>
+    isGeminiTts && option.key === 'voice'
+      ? filterVoicesByLanguage(option.values, geminiVoices, lang)
+      : option.values;
+
+  const isImageSize = (option: OperationOption) =>
+    selectedOperation.type === 'imageGeneration' && option.key === 'size';
+
+  const setCustomSize = (size: string) => {
+    setOperationOption('size', size);
+    saveCustomSize(size);
+  };
+
+  const handleSelect = (key: string, value: string) => {
+    setOperationOption(key, value);
+    if (key !== 'language') return;
+    const voice = selectedOperation.options.find(o => o.key === 'voice');
+    if (voice && !getOptionValues(voice, value).includes(operationOptions.voice || voice.defaultValue)) {
+      setOperationOption('voice', voice.defaultValue);
+    }
+  };
 
   // Get translated option name
   const getOptionLabel = (option: OperationOption): string => {
@@ -218,11 +251,20 @@ export function OperationOptionsPanel() {
       if (langKey && t.operationOptions.languages[langKey]) {
         return t.operationOptions.languages[langKey];
       }
+      // Languages that come from Google's voice list (type missing from the ES2020 lib)
+      if (isGeminiTts) {
+        return new (Intl as any).DisplayNames([uiLanguage], { type: 'language' }).of(value) ?? value;
+      }
+    }
+    
+    // Sizes, such as "1024x768 (4:3 Landscape)"
+    if (isImageSize(option)) {
+      return value.replace(/\)$/, `, ${getMegapixels(value)})`);
     }
     
     // Voice IDs (for TTS)
     if (option.key === 'voice') {
-      return getVoiceLabel(value);
+      return getVoiceLabel(value, geminiVoices);
     }
     
     return value;
@@ -231,6 +273,8 @@ export function OperationOptionsPanel() {
   const renderOption = (option: OperationOption) => {
     const value = operationOptions[option.key] || option.defaultValue;
     const optionLabel = getOptionLabel(option);
+    // A custom size is any size that is not one of the presets
+    const isCustomSize = isImageSize(option) && !option.values.includes(value);
 
     switch (option.type) {
       case 'select':
@@ -245,16 +289,20 @@ export function OperationOptionsPanel() {
             </label>
             <select
               id={option.key}
-              value={value}
-              onChange={(e) => setOperationOption(option.key, e.target.value)}
+              value={isCustomSize ? CUSTOM_SIZE : value}
+              onChange={(e) => e.target.value === CUSTOM_SIZE
+                ? setCustomSize(loadCustomSize() ?? toCustomSize(value) ?? '1024x1024')
+                : handleSelect(option.key, e.target.value)}
               className="form-input-sm"
             >
-              {option.values.map((v) => (
+              {getOptionValues(option, language).map((v) => (
                 <option key={v} value={v}>
                   {getOptionValueLabel(option, v)}
                 </option>
               ))}
+              {isImageSize(option) && <option value={CUSTOM_SIZE}>{t.operationOptions.customSize}</option>}
             </select>
+            {isCustomSize && <CustomSizeInput value={value} onChange={setCustomSize} />}
           </div>
         );
 

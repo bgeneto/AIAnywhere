@@ -12,7 +12,7 @@ mod text;
 #[cfg(target_os = "linux")]
 mod wayland;
 
-use config::{Configuration, ConfigurationDto, PasteBehavior};
+use config::{Configuration, ConfigurationDto, GeminiVoice, PasteBehavior};
 use custom_tasks::{CustomTask, CustomTaskOption, CustomTasksManager};
 use history::{HistoryEntry, HistoryManager};
 use llm::{fetch_image_bytes, LlmRequest, LlmResponse, LlmService};
@@ -24,6 +24,7 @@ use std::sync::{Arc, Mutex};
 use tauri::{
     menu::{Menu, MenuItem},
     tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent},
+    webview::DownloadEvent,
     AppHandle, Emitter, Manager, State,
 };
 
@@ -135,6 +136,8 @@ struct SaveConfigRequest {
     tts_models: Vec<String>,
     #[serde(default)]
     tts_voices: Vec<String>,
+    #[serde(default)]
+    gemini_voices: Vec<GeminiVoice>,
     history_limit: usize,
     media_retention_days: u32,
 }
@@ -161,6 +164,7 @@ async fn save_configuration(
     config.audio_models = request.audio_models;
     config.tts_models = request.tts_models;
     config.tts_voices = request.tts_voices;
+    config.gemini_voices = request.gemini_voices;
     config.history_limit = request.history_limit;
     config.media_retention_days = request.media_retention_days;
 
@@ -577,6 +581,16 @@ async fn get_voices_with_endpoint(
 ) -> Result<Vec<String>, String> {
     let service = LlmService::new(endpoint_config(&state, api_base_url, api_key)?);
     service.get_voices().await
+}
+
+#[tauri::command]
+async fn get_gemini_voices_with_endpoint(
+    state: State<'_, AppState>,
+    api_base_url: String,
+    api_key: Option<String>,
+) -> Result<Vec<GeminiVoice>, String> {
+    let service = LlmService::new(endpoint_config(&state, api_base_url, api_key)?);
+    service.get_gemini_voices().await
 }
 
 #[tauri::command]
@@ -1075,6 +1089,7 @@ pub fn run() {
             test_connection,
             get_models_with_endpoint,
             get_voices_with_endpoint,
+            get_gemini_voices_with_endpoint,
             test_connection_with_endpoint,
             // Text capture
             simulate_copy,
@@ -1101,6 +1116,20 @@ pub fn run() {
             copy_image_to_clipboard_command,
         ])
         .setup(|app| {
+            // Created here instead of by the config ("create": false) to hook into
+            // downloads, which the webview otherwise finishes without any feedback
+            let window_config = &app.config().app.windows[0];
+            tauri::WebviewWindowBuilder::from_config(app.handle(), window_config)?
+                .on_download(|webview, event| {
+                    if let DownloadEvent::Finished { path, success, .. } = event {
+                        // macOS never reports the path
+                        let payload = serde_json::json!({ "path": path, "success": success });
+                        webview.emit("download-finished", payload).ok();
+                    }
+                    true
+                })
+                .build()?;
+
             // Create system tray
             create_tray(app.handle())?;
 

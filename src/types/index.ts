@@ -6,6 +6,13 @@
 
 export type PasteBehavior = 'autoPaste' | 'clipboardMode' | 'reviewMode';
 
+export interface GeminiVoice {
+  id: string;
+  languageCode: string;
+  name: string;
+  gender: string;
+}
+
 export interface Configuration {
   hotkey: string;
   apiBaseUrl: string;
@@ -23,6 +30,7 @@ export interface Configuration {
   audioModels: string[];
   ttsModels: string[];
   ttsVoices: string[];
+  geminiVoices: GeminiVoice[];
   // History settings
   historyLimit: number;
   mediaRetentionDays: number;
@@ -45,6 +53,7 @@ export interface SaveConfigRequest {
   audioModels: string[];
   ttsModels: string[];
   ttsVoices: string[];
+  geminiVoices: GeminiVoice[];
   // History settings
   historyLimit: number;
   mediaRetentionDays: number;

@@ -3,18 +3,19 @@ import { invoke } from '@tauri-apps/api/core';
 import { convertFileSrc } from '@tauri-apps/api/core';
 import { confirm, save } from '@tauri-apps/plugin-dialog';
 import { copyFile } from '@tauri-apps/plugin-fs';
-import { open } from '@tauri-apps/plugin-shell';
 import { downloadDir } from '@tauri-apps/api/path';
 import { useI18n } from '../../i18n/index';
 import { useApp } from '../../context/AppContext';
-import { HistoryEntry, HistoryEntryResponse } from '../../types';
+import { HistoryEntry, HistoryEntryResponse, ToastType } from '../../types';
 import { MarkdownRenderer } from '../MarkdownRenderer';
 
 interface HistoryPageProps {
   onNavigateToHome: () => void;
+  onShowToast: (type: ToastType, title: string, message?: string) => void;
+  onFileSaved: (path: string) => void;
 }
 
-export function HistoryPage({ onNavigateToHome }: HistoryPageProps) {
+export function HistoryPage({ onNavigateToHome, onShowToast, onFileSaved }: HistoryPageProps) {
   const { t } = useI18n();
   const { loadHistoryEntry, customTasks, operations } = useApp();
   const [history, setHistory] = useState<HistoryEntryResponse[]>([]);
@@ -152,16 +153,13 @@ export function HistoryPage({ onNavigateToHome }: HistoryPageProps) {
 
       if (savePath) {
         await copyFile(mediaPath, savePath);
-        // Open containing folder
-        const folderPath = savePath.substring(0, Math.max(savePath.lastIndexOf('\\'), savePath.lastIndexOf('/')));
-        if (folderPath) {
-          await open(folderPath);
-        }
+        onFileSaved(savePath);
       }
     } catch (error) {
       console.error('Failed to save media:', error);
+      onShowToast('error', t.toast.fileSaveFailed, String(error));
     }
-  }, []);
+  }, [onShowToast, onFileSaved, t]);
 
   // Toggle expanded entry
   const toggleExpanded = useCallback((id: string) => {

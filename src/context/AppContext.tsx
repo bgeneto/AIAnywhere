@@ -11,8 +11,10 @@ import {
   StreamingChunk,
   CustomTask,
   HistoryEntry,
+  GeminiVoice,
 } from '../types';
-import { applyModelVoices } from '../utils/ttsVoices';
+import { toCustomSize } from '../utils/imageSize';
+import { applyModelVoices, filterVoicesByLanguage, isGeminiModel } from '../utils/ttsVoices';
 
 interface AppContextType {
   // Configuration
@@ -71,6 +73,7 @@ interface AppContextType {
   fetchModelsWithEndpoint: (apiBaseUrl: string, apiKey?: string) => Promise<string[]>;
   testConnectionWithEndpoint: (apiBaseUrl: string, apiKey?: string) => Promise<void>;
   fetchVoicesWithEndpoint: (apiBaseUrl: string, apiKey?: string) => Promise<string[]>;
+  fetchGeminiVoicesWithEndpoint: (apiBaseUrl: string, apiKey?: string) => Promise<GeminiVoice[]>;
 }
 
 const AppContext = createContext<AppContextType | null>(null);
@@ -157,7 +160,8 @@ export function AppProvider({ children }: { children: ReactNode }) {
       const ops = applyModelVoices(
         await invoke<Operation[]>('get_operations'),
         cfg.ttsModel,
-        cfg.ttsVoices || []
+        cfg.ttsVoices || [],
+        cfg.geminiVoices || []
       );
       setOperations(ops);
 
@@ -469,10 +473,27 @@ export function AppProvider({ children }: { children: ReactNode }) {
     if (operation) {
       setSelectedOperationState(operation);
       const options = { ...entry.operationOptions };
-      // The available TTS voices depend on the server, so an old voice may be gone
+      // A size that is not a preset becomes a custom one, rounded if it was never valid
+      if (operation.type === 'imageGeneration') {
+        delete options.quality; // No longer offered
+        const size = operation.options.find(opt => opt.key === 'size');
+        if (size && !size.values.includes(options.size)) {
+          options.size = toCustomSize(options.size ?? '') ?? size.defaultValue;
+        }
+      }
+      // The TTS choices depend on the server and model, so an old value may be gone
       if (operation.type === 'textToSpeech') {
+        for (const key of ['voice', 'format', 'speed', 'language']) {
+          const option = operation.options.find(opt => opt.key === key);
+          if (!option) {
+            delete options[key];
+          } else if (!option.values.includes(options[key])) {
+            options[key] = option.defaultValue;
+          }
+        }
         const voice = operation.options.find(opt => opt.key === 'voice');
-        if (voice && !voice.values.includes(options.voice)) {
+        if (voice && isGeminiModel(config?.ttsModel ?? '')
+          && !filterVoicesByLanguage(voice.values, config?.geminiVoices ?? [], options.language).includes(options.voice)) {
           options.voice = voice.defaultValue;
         }
       }
@@ -488,7 +509,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
       setAudioFilePath(''); // Clear audio file path for non-STT
     }
     setPromptLoadedFromHistory(true); // Flag to prevent clipboard sync from overwriting
-  }, [operations, customTasks]);
+  }, [operations, customTasks, config]);
 
   // Clear promptLoadedFromHistory flag (call after clipboard sync is skipped)
   const clearPromptLoadedFromHistory = useCallback(() => {
@@ -532,6 +553,11 @@ export function AppProvider({ children }: { children: ReactNode }) {
   // Fetch TTS voices with custom endpoint (empty list means the server offers none)
   const fetchVoicesWithEndpoint = useCallback(async (apiBaseUrl: string, apiKey?: string): Promise<string[]> => {
     return await invoke<string[]>('get_voices_with_endpoint', { apiBaseUrl, apiKey });
+  }, []);
+
+  // Fetch Gemini voices with custom endpoint (rejects when unavailable)
+  const fetchGeminiVoicesWithEndpoint = useCallback(async (apiBaseUrl: string, apiKey?: string): Promise<GeminiVoice[]> => {
+    return await invoke<GeminiVoice[]>('get_gemini_voices_with_endpoint', { apiBaseUrl, apiKey });
   }, []);
 
   // Test connection with custom endpoint
@@ -579,6 +605,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
     fetchModelsWithEndpoint,
     testConnectionWithEndpoint,
     fetchVoicesWithEndpoint,
+    fetchGeminiVoicesWithEndpoint,
   };
 
   return (

@@ -17,6 +17,19 @@ pub enum PasteBehavior {
     ReviewMode,
 }
 
+/// A Google voice listed by the Gemini voices endpoint
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GeminiVoice {
+    pub id: String,
+    #[serde(default)]
+    pub language_code: String,
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub gender: String,
+}
+
 /// Application configuration
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -89,6 +102,10 @@ pub struct Configuration {
     #[serde(default)]
     pub tts_voices: Vec<String>,
 
+    /// Cached list of Gemini voices (needed to send the language of regional ones)
+    #[serde(default)]
+    pub gemini_voices: Vec<GeminiVoice>,
+
     /// Maximum number of history entries to keep (0 = unlimited)
     #[serde(default = "default_history_limit")]
     pub history_limit: usize,
@@ -142,6 +159,7 @@ impl Default for Configuration {
             audio_models: Vec::new(),
             tts_models: Vec::new(),
             tts_voices: Vec::new(),
+            gemini_voices: Vec::new(),
             history_limit: default_history_limit(),
             media_retention_days: default_media_retention_days(),
         }
@@ -247,6 +265,7 @@ pub struct ConfigurationDto {
     pub audio_models: Vec<String>,
     pub tts_models: Vec<String>,
     pub tts_voices: Vec<String>,
+    pub gemini_voices: Vec<GeminiVoice>,
     pub history_limit: usize,
     pub media_retention_days: u32,
 }
@@ -270,8 +289,21 @@ impl From<&Configuration> for ConfigurationDto {
             audio_models: config.audio_models.clone(),
             tts_models: config.tts_models.clone(),
             tts_voices: config.tts_voices.clone(),
+            gemini_voices: config.gemini_voices.clone(),
             history_limit: config.history_limit,
             media_retention_days: config.media_retention_days,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_config_without_gemini_voices() {
+        let config: Configuration = serde_json::from_str(r#"{"ttsVoices": ["alloy"]}"#).unwrap();
+        assert_eq!(config.tts_voices, vec!["alloy"]);
+        assert!(config.gemini_voices.is_empty());
     }
 }

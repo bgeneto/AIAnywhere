@@ -15,6 +15,7 @@
       {
         "title": "AI Anywhere",
         "label": "main",
+        "create": false,
         "width": 1100,
         "height": 700,
         "minWidth": 900,

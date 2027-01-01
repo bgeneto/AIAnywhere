@@ -2,8 +2,9 @@ import { useState, useEffect, useCallback } from 'react';
 import { listen } from '@tauri-apps/api/event';
 import { ask } from '@tauri-apps/plugin-dialog';
 import { relaunch } from '@tauri-apps/plugin-process';
+import { revealItemInDir } from '@tauri-apps/plugin-opener';
 import { AppProvider, useApp } from '../context/AppContext';
-import { I18nProvider } from '../i18n/index';
+import { I18nProvider, useI18n } from '../i18n/index';
 import { useGlobalShortcut } from '../hooks/useGlobalShortcut';
 import { MainLayout, PageId } from './MainLayout';
 import { HomePage, HistoryPage, CustomTasksPage, SettingsPage, AboutPage } from './pages';
@@ -17,14 +18,25 @@ function AppContent() {
     configLoading,
     config
   } = useApp();
+  const { t } = useI18n();
   
   const [activePage, setActivePage] = useState<PageId>('home');
   const [toasts, setToasts] = useState<ToastMessage[]>([]);
 
-  const showToast = useCallback((type: ToastMessage['type'], title: string, message?: string) => {
+  const showToast = useCallback((type: ToastMessage['type'], title: string, message?: string, action?: ToastMessage['action']) => {
     const id = Date.now().toString();
-    setToasts(prev => [...prev, { id, type, title, message }]);
+    setToasts(prev => [...prev, { id, type, title, message, action }]);
   }, []);
+
+  // The path is unknown for some downloads (see 'download-finished')
+  const showFileSaved = useCallback((path: string | null) => {
+    showToast('success', t.toast.fileSaved, path ?? undefined, path ? {
+      label: t.toast.openFolder,
+      onClick: () => {
+        revealItemInDir(path).catch(error => showToast('error', t.toast.openFolderFailed, String(error)));
+      },
+    } : undefined);
+  }, [showToast, t]);
 
   const removeToast = useCallback((id: string) => {
     setToasts(prev => prev.filter(t => t.id !== id));
@@ -92,6 +104,20 @@ function AppContent() {
     };
   }, []);
 
+  // Downloads started from the webview itself, such as the audio player's menu
+  useEffect(() => {
+    const unlisten = listen<{ path: string | null; success: boolean }>('download-finished', ({ payload }) => {
+      if (payload.success) {
+        showFileSaved(payload.path);
+      } else {
+        showToast('error', t.toast.fileSaveFailed);
+      }
+    });
+    return () => {
+      unlisten.then(fn => fn());
+    };
+  }, [showToast, showFileSaved, t]);
+
   // Only show loading on initial load (when config is null)
   if (configLoading && !config) {
     return (
@@ -110,7 +136,7 @@ function AppContent() {
       case 'home':
         return <HomePage onShowToast={showToast} />;
       case 'history':
-        return <HistoryPage onNavigateToHome={() => setActivePage('home')} />;
+        return <HistoryPage onNavigateToHome={() => setActivePage('home')} onShowToast={showToast} onFileSaved={showFileSaved} />;
       case 'custom-tasks':
         return <CustomTasksPage showToast={showToast} />;
       case 'api-settings':
@@ -131,6 +157,7 @@ function AppContent() {
             key={toast.id}
             toast={toast}
             onClose={removeToast}
+            duration={toast.action ? 6000 : undefined}
           />
         ))}
       </div>
@@ -141,7 +168,7 @@ function AppContent() {
       </MainLayout>
 
       {/* Modals */}
-      {activeModal === 'review' && <ReviewModal onShowToast={showToast} />}
+      {activeModal === 'review' && <ReviewModal onShowToast={showToast} onFileSaved={showFileSaved} />}
     </>
   );
 }

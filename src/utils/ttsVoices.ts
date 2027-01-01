@@ -1,9 +1,45 @@
 /**
  * TTS voice selection
- * The server's voice list is not tied to a model, so Voxtral (Mistral) gets its own presets.
+ * The server's voice list is not tied to a model, so Voxtral (Mistral) and Gemini get their own presets.
  */
 
-import type { Operation } from '../types';
+import type { GeminiVoice, Operation, OperationOption } from '../types';
+
+// Studio voices and their styles: https://ai.google.dev/gemini-api/docs/speech-generation
+const GEMINI_STUDIO_VOICES: Record<string, string> = {
+  Zephyr: 'Bright',
+  Puck: 'Upbeat',
+  Charon: 'Informative',
+  Kore: 'Firm',
+  Fenrir: 'Excitable',
+  Leda: 'Youthful',
+  Orus: 'Firm',
+  Aoede: 'Breezy',
+  Callirrhoe: 'Easy-going',
+  Autonoe: 'Bright',
+  Enceladus: 'Breathy',
+  Iapetus: 'Clear',
+  Umbriel: 'Easy-going',
+  Algieba: 'Smooth',
+  Despina: 'Smooth',
+  Erinome: 'Clear',
+  Algenib: 'Gravelly',
+  Rasalgethi: 'Informative',
+  Laomedeia: 'Upbeat',
+  Achernar: 'Soft',
+  Alnilam: 'Firm',
+  Schedar: 'Even',
+  Gacrux: 'Mature',
+  Pulcherrima: 'Forward',
+  Achird: 'Friendly',
+  Zubenelgenubi: 'Casual',
+  Vindemiatrix: 'Gentle',
+  Sadachbia: 'Lively',
+  Sadaltager: 'Knowledgeable',
+  Sulafat: 'Warm',
+};
+
+const GEMINI_DEFAULT_VOICE = 'Kore';
 
 // Preset voices: https://docs.mistral.ai/studio/audio/text-to-speech/voices
 const VOXTRAL_VOICES: Record<string, string> = {
@@ -88,19 +124,83 @@ const VOXTRAL_DEFAULT_VOICE = 'voice_480';
 // Mistral voice slugs, such as voice_485 or fr_marie_neutral
 const MISTRAL_SLUG = /^(voice_\d+|[a-z]{2}_[a-z]+_[a-z]+)$/;
 
+export function isGeminiModel(model: string): boolean {
+  return model.toLowerCase().includes('gemini');
+}
+
+function isStudioVoice(voice: string): boolean {
+  return Object.keys(GEMINI_STUDIO_VOICES).some(name => name.toLowerCase() === voice.toLowerCase());
+}
+
+// Google may tag Mandarin as "cmn" instead of "zh"
+const primarySubtag = (tag: string) => tag.toLowerCase().split(/[-_]/)[0].replace(/^cmn$/, 'zh');
+
 /** Friendly name for a voice ID, or the ID itself when unknown */
-export function getVoiceLabel(voice: string): string {
+export function getVoiceLabel(voice: string, geminiVoices: GeminiVoice[] = []): string {
+  const style = GEMINI_STUDIO_VOICES[voice];
+  if (style) return `${voice} (${style})`;
+  const fetched = geminiVoices.find(v => v.id === voice);
+  if (fetched) {
+    const info = [fetched.languageCode, fetched.gender].filter(Boolean).join(', ');
+    return (fetched.name || voice) + (info && ` (${info})`);
+  }
   return VOXTRAL_VOICES[voice] ?? voice;
 }
 
-/** Offer the Voxtral presets when the TTS model is Voxtral, unless the server already lists Mistral voices */
-export function applyModelVoices(operations: Operation[], ttsModel: string, serverVoices: string[]): Operation[] {
-  if (!ttsModel.toLowerCase().includes('voxtral') || serverVoices.some(v => MISTRAL_SLUG.test(v))) {
+/** Gemini voices for a language; studio voices detect it from the text, so they are always kept */
+export function filterVoicesByLanguage(values: string[], geminiVoices: GeminiVoice[], language: string): string[] {
+  if (!language) return values;
+  const wanted = primarySubtag(language);
+  const codes = new Map(geminiVoices.map(v => [v.id, v.languageCode?.toLowerCase()]));
+  const codeOf = (voice: string) => isStudioVoice(voice) ? undefined : codes.get(voice);
+  const matches = values.filter(v => primarySubtag(codeOf(v) || wanted) === wanted);
+  if (wanted !== 'pt') return matches;
+  // Brazilian voices come before other Portuguese ones
+  const isOtherPt = (voice: string) => (codeOf(voice) || 'pt-br') !== 'pt-br';
+  return [...matches.filter(v => !isOtherPt(v)), ...matches.filter(isOtherPt)];
+}
+
+function toGeminiOptions(options: OperationOption[], geminiVoices: GeminiVoice[]): OperationOption[] {
+  const regional = geminiVoices
+    .filter(v => !isStudioVoice(v.id))
+    .sort((a, b) => (a.name || a.id).localeCompare(b.name || b.id, undefined, { numeric: true }));
+  const languages = [...new Set(regional.filter(v => v.languageCode).map(v => primarySubtag(v.languageCode)))].sort();
+  return options
+    // Gemini has no speed setting, and the language is only useful to filter regional voices
+    .filter(opt => opt.key !== 'speed' && (opt.key !== 'language' || languages.length > 0))
+    .map(opt => {
+      if (opt.key === 'voice') {
+        const values = [...new Set([...Object.keys(GEMINI_STUDIO_VOICES), ...regional.map(v => v.id)])];
+        return { ...opt, values, defaultValue: GEMINI_DEFAULT_VOICE };
+      }
+      // Google speaks more languages than the task lists
+      if (opt.key === 'language') {
+        const known = opt.values.map(primarySubtag);
+        return { ...opt, values: [...opt.values, ...languages.filter(l => !known.includes(l))] };
+      }
+      // LiteLLM accepts only wav or pcm for Gemini
+      return opt.key === 'format' ? { ...opt, values: ['wav'], defaultValue: 'wav' } : opt;
+    });
+}
+
+/**
+ * Adapt the TTS task to the model: Gemini gets its own voices and format, and Voxtral its
+ * presets unless the server already lists Mistral voices
+ */
+export function applyModelVoices(
+  operations: Operation[],
+  ttsModel: string,
+  serverVoices: string[],
+  geminiVoices: GeminiVoice[] = []
+): Operation[] {
+  const gemini = isGeminiModel(ttsModel);
+  const voxtral = ttsModel.toLowerCase().includes('voxtral') && !serverVoices.some(v => MISTRAL_SLUG.test(v));
+  if (!gemini && !voxtral) {
     return operations;
   }
   return operations.map(op => op.type !== 'textToSpeech' ? op : {
     ...op,
-    options: op.options.map(opt => opt.key !== 'voice' ? opt : {
+    options: gemini ? toGeminiOptions(op.options, geminiVoices) : op.options.map(opt => opt.key !== 'voice' ? opt : {
       ...opt,
       values: Object.keys(VOXTRAL_VOICES),
       defaultValue: VOXTRAL_DEFAULT_VOICE,

@@ -6,7 +6,6 @@ import { writeFile } from '@tauri-apps/plugin-fs';
 import { invoke } from '@tauri-apps/api/core';
 import { getCurrentWindow } from '@tauri-apps/api/window';
 import { convertFileSrc } from '@tauri-apps/api/core';
-import { open } from '@tauri-apps/plugin-shell';
 import { downloadDir } from '@tauri-apps/api/path';
 import { useApp } from '../context/AppContext';
 import { MarkdownRenderer } from './MarkdownRenderer';
@@ -27,9 +26,10 @@ function uint8ArrayToBase64(bytes: Uint8Array | number[]): string {
 
 interface ReviewModalProps {
   onShowToast: (type: ToastType, title: string, message?: string) => void;
+  onFileSaved: (path: string) => void;
 }
 
-export function ReviewModal({ onShowToast }: ReviewModalProps) {
+export function ReviewModal({ onShowToast, onFileSaved }: ReviewModalProps) {
   const { result, closeModal, clearResult, selectedOperation, config } = useApp();
   const { t } = useI18n();
   const [isEditing, setIsEditing] = useState(false);
@@ -128,7 +128,7 @@ export function ReviewModal({ onShowToast }: ReviewModalProps) {
           savePath: savePath
         });
         console.log('[SaveImage] Backend download successful!');
-        onShowToast('success', 'Saved', 'Image saved successfully');
+        onFileSaved(savePath);
         return;
       } catch (backendError) {
         console.warn('[SaveImage] Backend download failed, trying frontend fetch...', backendError);
@@ -161,7 +161,7 @@ export function ReviewModal({ onShowToast }: ReviewModalProps) {
       await writeFile(savePath, uint8Array);
       console.log('[SaveImage] File written successfully!');
 
-      onShowToast('success', 'Saved', 'Image saved successfully');
+      onFileSaved(savePath);
     } catch (error) {
       console.error('[SaveImage] Error details:', {
         name: error instanceof Error ? error.name : 'Unknown',
@@ -252,17 +252,7 @@ export function ReviewModal({ onShowToast }: ReviewModalProps) {
           await writeFile(savePath, uint8Array);
         }
 
-        onShowToast('success', 'Saved', 'Audio saved successfully');
-
-        // Open the containing folder
-        const folderPath = savePath.substring(0, Math.max(savePath.lastIndexOf('\\'), savePath.lastIndexOf('/')));
-        if (folderPath) {
-          try {
-            await open(folderPath);
-          } catch (e) {
-            console.warn('Failed to open folder:', e);
-          }
-        }
+        onFileSaved(savePath);
       }
     } catch (error) {
       console.error('[SaveAudio] Error:', error);

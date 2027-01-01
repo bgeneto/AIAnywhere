@@ -10,6 +10,14 @@ export interface ParsedError {
   message: string;
 }
 
+/** The server's own explanation, without the JSON wrapping or a LiteLLM traceback */
+function errorDetail(error: string): string {
+  const message = error.match(/"message"\s*:\s*"((?:[^"\\]|\\.)*)"/)?.[1] ?? error;
+  const text = message.replace(/\\(["\\n])/g, (_, char) => char === 'n' ? '\n' : char);
+  const detail = text.split(/\w+(?:Error|Exception): /).pop()!.split(/\n\s*\n|\s+LiteLLM: /)[0].trim();
+  return (detail || error).slice(0, 250);
+}
+
 /**
  * Parses API error messages and returns translated user-friendly error info.
  * Detects HTTP status codes and common error patterns.
@@ -58,8 +66,12 @@ export function parseApiError(error: string | undefined | null, t: Translations)
       lowerError.includes('not found') || 
       lowerError.includes('no such') ||
       lowerError.includes('does not exist')) {
-    const detail = (error.match(/"message"\s*:\s*"((?:[^"\\]|\\.)*)"/)?.[1] ?? error).slice(0, 250);
-    return { title: t.toast.apiNotFoundError, message: `${t.toast.apiNotFoundErrorDesc} (${detail})` };
+    return { title: t.toast.apiNotFoundError, message: `${t.toast.apiNotFoundErrorDesc} (${errorDetail(error)})` };
+  }
+
+  // 400 Bad Request - the server's message says what it rejected, even if it reads "not supported"
+  if (statusCode === 400) {
+    return { title: t.toast.apiBadRequestError, message: `${t.toast.apiBadRequestErrorDesc}: ${errorDetail(error)}` };
   }
 
   // 405 Method Not Allowed - Feature not supported by provider

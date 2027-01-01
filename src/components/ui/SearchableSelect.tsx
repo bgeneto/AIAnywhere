@@ -22,6 +22,7 @@ export function SearchableSelect({ value, onChange, options, placeholder = 'Sele
     const containerRef = useRef<HTMLDivElement>(null);
     const searchInputRef = useRef<HTMLInputElement>(null);
     const listRef = useRef<HTMLDivElement>(null);
+    const dropdownRef = useRef<HTMLDivElement>(null);
     const itemRefs = useRef<(HTMLButtonElement | null)[]>([]);
 
     // Close when clicking outside
@@ -50,13 +51,19 @@ export function SearchableSelect({ value, onChange, options, placeholder = 'Sele
         }
     }, [isOpen, value, options]);
 
+    // The last field of a page would otherwise open below the visible area
+    useEffect(() => {
+        if (isOpen) dropdownRef.current?.scrollIntoView({ block: 'nearest' });
+    }, [isOpen]);
+
     const selectedOption = options.find(opt => opt.value === value);
 
     const filteredOptions = useMemo(() => {
         if (!searchQuery) return options;
-        const lowerQuery = searchQuery.toLowerCase();
+        // Every word must match somewhere, so "gemini fast" finds "gemini-tts-fast"
+        const words = searchQuery.toLowerCase().split(/\s+/);
         return options.filter(opt =>
-            opt.label.toLowerCase().includes(lowerQuery)
+            words.every(word => opt.label.toLowerCase().includes(word))
         );
     }, [options, searchQuery]);
 
@@ -171,7 +178,7 @@ export function SearchableSelect({ value, onChange, options, placeholder = 'Sele
 
             {/* Dropdown */}
             {isOpen && (
-                <div className="absolute z-50 w-full mt-1 bg-white dark:bg-slate-800 rounded-lg shadow-xl border border-slate-200 dark:border-slate-700 max-h-80 flex flex-col overflow-hidden">
+                <div ref={dropdownRef} className="absolute z-50 w-full mt-1 bg-white dark:bg-slate-800 rounded-lg shadow-xl border border-slate-200 dark:border-slate-700 max-h-80 flex flex-col overflow-hidden">
                     {/* Search Input */}
                     <div className="p-2 border-b border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 z-10">
                         <div className="relative">

@@ -306,29 +306,31 @@ pub fn get_default_operations() -> Vec<Operation> {
                         "512x512 (1:1 Square)".to_string(),
                         "768x768 (1:1 Square)".to_string(),
                         "1024x1024 (1:1 Square)".to_string(),
+                        "1248x1248 (1:1 Square)".to_string(),
+                        "2048x2048 (1:1 Square)".to_string(),
                         "512x768 (2:3 Portrait)".to_string(),
                         "768x1152 (2:3 Portrait)".to_string(),
                         "832x1248 (2:3 Portrait)".to_string(),
                         "896x1344 (2:3 Portrait)".to_string(),
+                        "1024x1536 (2:3 Portrait)".to_string(),
+                        "1664x2496 (2:3 Portrait)".to_string(),
                         "768x512 (3:2 Landscape)".to_string(),
                         "1152x768 (3:2 Landscape)".to_string(),
                         "1248x832 (3:2 Landscape)".to_string(),
                         "1344x896 (3:2 Landscape)".to_string(),
+                        "1536x1024 (3:2 Landscape)".to_string(),
+                        "2496x1664 (3:2 Landscape)".to_string(),
                         "768x1024 (3:4 Portrait)".to_string(),
                         "960x1280 (3:4 Portrait)".to_string(),
                         "1024x768 (4:3 Landscape)".to_string(),
                         "1280x960 (4:3 Landscape)".to_string(),
+                        "864x1536 (9:16 Portrait)".to_string(),
+                        "1440x2560 (9:16 Portrait)".to_string(),
+                        "1536x864 (16:9 Landscape)".to_string(),
+                        "2560x1440 (16:9 Landscape)".to_string(),
                     ],
                     default_value: "512x768 (2:3 Portrait)".to_string(),
                     required: true,
-                },
-                OperationOption {
-                    key: "quality".to_string(),
-                    name: "Quality".to_string(),
-                    option_type: OptionType::Select,
-                    values: vec!["standard".to_string(), "hd".to_string()],
-                    default_value: "hd".to_string(),
-                    required: false,
                 },
                 OperationOption {
                     key: "style".to_string(),
@@ -483,6 +485,7 @@ pub fn get_default_operations() -> Vec<Operation> {
                         "opus".to_string(),
                         "aac".to_string(),
                         "flac".to_string(),
+                        "wav".to_string(),
                     ],
                     default_value: "mp3".to_string(),
                     required: false,
@@ -630,7 +633,7 @@ mod tests {
     }
 
     #[test]
-    fn test_image_sizes_fit_flux_limits() {
+    fn test_image_sizes_are_valid() {
         let operations = get_default_operations();
         let size = operations
             .iter()
@@ -642,7 +645,7 @@ mod tests {
             let (width, height) = dimensions.split_once('x').unwrap();
             let (width, height): (u32, u32) = (width.parse().unwrap(), height.parse().unwrap());
             assert!(width % 16 == 0 && height % 16 == 0, "{}", value);
-            assert!(width * height <= 1_572_864, "{}", value);
+            assert!(width.min(height) >= 256 && width.max(height) <= 3840, "{}", value);
         }
     }
 

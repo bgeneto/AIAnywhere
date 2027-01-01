@@ -2,11 +2,12 @@ import { useState, useEffect } from 'react';
 import { useApp } from '../../context/AppContext';
 import { useI18n } from '../../i18n/index';
 import { useHotkeyCapture } from '../../hooks/useHotkeyCapture';
-import { ToastType, SaveConfigRequest, PasteBehavior } from '../../types';
+import { ToastType, SaveConfigRequest, PasteBehavior, GeminiVoice } from '../../types';
 import {
   FormField, FormInput, FormSelect, SettingsToggle, PageLayout, SearchableSelect
 } from '../ui';
 import { parseApiError } from '../../utils/apiErrors';
+import { isGeminiModel } from '../../utils/ttsVoices';
 
 type SettingsTab = 'api' | 'audio' | 'general';
 
@@ -15,7 +16,7 @@ interface SettingsPageProps {
 }
 
 export function SettingsPage({ onShowToast }: SettingsPageProps) {
-  const { config, saveConfig, fetchModelsWithEndpoint, fetchVoicesWithEndpoint, testConnectionWithEndpoint, loadConfig } = useApp();
+  const { config, saveConfig, fetchModelsWithEndpoint, fetchVoicesWithEndpoint, fetchGeminiVoicesWithEndpoint, testConnectionWithEndpoint, loadConfig } = useApp();
   const { t } = useI18n();
   const [activeTab, setActiveTab] = useState<SettingsTab>('api');
 
@@ -41,6 +42,7 @@ export function SettingsPage({ onShowToast }: SettingsPageProps) {
   const [audioModels, setAudioModels] = useState<string[]>([]);
   const [ttsModels, setTtsModels] = useState<string[]>([]);
   const [ttsVoices, setTtsVoices] = useState<string[]>([]);
+  const [geminiVoices, setGeminiVoices] = useState<GeminiVoice[]>([]);
 
   // UI state
   const [isTesting, setIsTesting] = useState(false);
@@ -95,6 +97,7 @@ export function SettingsPage({ onShowToast }: SettingsPageProps) {
       setAudioModels(config.audioModels);
       setTtsModels(config.ttsModels || []);
       setTtsVoices(config.ttsVoices || []);
+      setGeminiVoices(config.geminiVoices || []);
       setHistoryLimit(config.historyLimit ?? 100);
       setMediaRetentionDays(config.mediaRetentionDays ?? 30);
     }
@@ -115,6 +118,7 @@ export function SettingsPage({ onShowToast }: SettingsPageProps) {
     selectedAudio: string;
     selectedTts: string;
     ttsVoices: string[];
+    geminiVoices: GeminiVoice[];
   }> => {
     setIsFetchingModels(true);
     try {
@@ -128,6 +132,11 @@ export function SettingsPage({ onShowToast }: SettingsPageProps) {
         fetchModelsWithEndpoint(apiBaseUrl, apiKey || undefined),
         voicesRequest,
       ]);
+      const fetchedGemini = !allModels.some(isGeminiModel) ? [] :
+        await fetchGeminiVoicesWithEndpoint(apiBaseUrl, apiKey || undefined).catch((error) => {
+          console.warn('Failed to fetch Gemini voices:', error);
+          return apiBaseUrl === config?.apiBaseUrl ? config.geminiVoices || [] : [];
+        });
 
       // Helper function to find first matching model for pre-selection
       const findFirstMatch = (
@@ -149,6 +158,7 @@ export function SettingsPage({ onShowToast }: SettingsPageProps) {
       setAudioModels(allModels);
       setTtsModels(allModels);
       setTtsVoices(voices);
+      setGeminiVoices(fetchedGemini);
 
       // Pre-select models using pattern matching (only if current selection is empty or not in the list)
       let selectedLlm = llmModel;
@@ -183,7 +193,7 @@ export function SettingsPage({ onShowToast }: SettingsPageProps) {
       if (showToast) {
         onShowToast('success', t.toast.modelsLoaded, t.toast.modelsLoadedCount.replace('{count}', String(allModels.length)));
       }
-      return { allModels, selectedLlm, selectedImage, selectedAudio, selectedTts, ttsVoices: voices };
+      return { allModels, selectedLlm, selectedImage, selectedAudio, selectedTts, ttsVoices: voices, geminiVoices: fetchedGemini };
     } catch (error) {
       const { title, message } = parseApiError(String(error), t);
       onShowToast('error', title, message);
@@ -229,6 +239,7 @@ export function SettingsPage({ onShowToast }: SettingsPageProps) {
       let currentAudioModel = audioModel;
       let currentTtsModel = ttsModel;
       let currentTtsVoices = ttsVoices;
+      let currentGeminiVoices = geminiVoices;
 
       const needsValidation = apiBaseUrl && (
         models.length === 0 ||
@@ -248,6 +259,7 @@ export function SettingsPage({ onShowToast }: SettingsPageProps) {
           currentAudioModel = result.selectedAudio;
           currentTtsModel = result.selectedTts;
           currentTtsVoices = result.ttsVoices;
+          currentGeminiVoices = result.geminiVoices;
         } catch {
           // Connection or fetch failed - show error and stop
           onShowToast('error', t.settings.api.testFailed, t.toast.verifyCredentials);
@@ -298,6 +310,7 @@ export function SettingsPage({ onShowToast }: SettingsPageProps) {
         audioModels: currentModels,
         ttsModels: currentModels,
         ttsVoices: currentTtsVoices,
+        geminiVoices: currentGeminiVoices,
         historyLimit,
         mediaRetentionDays,
       };
@@ -310,6 +323,15 @@ export function SettingsPage({ onShowToast }: SettingsPageProps) {
       setIsSaving(false);
     }
   };
+
+  // Servers list models in any order
+  const modelOptions = (list: string[]) =>
+    [...list]
+      .sort((a, b) => a.localeCompare(b, undefined, { numeric: true, sensitivity: 'base' }))
+      .map(m => ({ value: m, label: m }));
+  // Only the text model is required, so the others can be cleared
+  const optionalModels = (list: string[]) =>
+    [{ value: '', label: t.common.selectModel }, ...modelOptions(list)];
 
   return (
     <PageLayout
@@ -423,38 +445,35 @@ export function SettingsPage({ onShowToast }: SettingsPageProps) {
               <SearchableSelect
                 value={llmModel}
                 onChange={(value) => setLlmModel(value)}
-                options={models.map(m => ({ value: m, label: m }))}
+                options={modelOptions(models)}
                 placeholder={t.common.selectModel}
               />
             </FormField>
 
             {/* Image Model */}
             <FormField label={t.settings.api.imageModel}>
-              <FormSelect
+              <SearchableSelect
                 value={imageModel}
-                onChange={(e) => setImageModel(e.target.value)}
-                options={imageModels.map(m => ({ value: m, label: m }))}
-                placeholder={t.common.selectModel}
+                onChange={setImageModel}
+                options={optionalModels(imageModels)}
               />
             </FormField>
 
             {/* Audio Model (STT) */}
             <FormField label={t.settings.api.audioModel}>
-              <FormSelect
+              <SearchableSelect
                 value={audioModel}
-                onChange={(e) => setAudioModel(e.target.value)}
-                options={audioModels.map(m => ({ value: m, label: m }))}
-                placeholder={t.common.selectModel}
+                onChange={setAudioModel}
+                options={optionalModels(audioModels)}
               />
             </FormField>
 
             {/* TTS Model */}
             <FormField label={t.settings.api.ttsModel}>
-              <FormSelect
+              <SearchableSelect
                 value={ttsModel}
-                onChange={(e) => setTtsModel(e.target.value)}
-                options={ttsModels.map(m => ({ value: m, label: m }))}
-                placeholder={t.common.selectModel}
+                onChange={setTtsModel}
+                options={optionalModels(ttsModels)}
               />
             </FormField>
           </div>
