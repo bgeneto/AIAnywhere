@@ -22,6 +22,7 @@ export interface Configuration {
   imageModels: string[];
   audioModels: string[];
   ttsModels: string[];
+  ttsVoices: string[];
   // History settings
   historyLimit: number;
   mediaRetentionDays: number;
@@ -43,6 +44,7 @@ export interface SaveConfigRequest {
   imageModels: string[];
   audioModels: string[];
   ttsModels: string[];
+  ttsVoices: string[];
   // History settings
   historyLimit: number;
   mediaRetentionDays: number;

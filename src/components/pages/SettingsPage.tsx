@@ -15,7 +15,7 @@ interface SettingsPageProps {
 }
 
 export function SettingsPage({ onShowToast }: SettingsPageProps) {
-  const { config, saveConfig, fetchModelsWithEndpoint, testConnectionWithEndpoint, loadConfig } = useApp();
+  const { config, saveConfig, fetchModelsWithEndpoint, fetchVoicesWithEndpoint, testConnectionWithEndpoint, loadConfig } = useApp();
   const { t } = useI18n();
   const [activeTab, setActiveTab] = useState<SettingsTab>('api');
 
@@ -40,6 +40,7 @@ export function SettingsPage({ onShowToast }: SettingsPageProps) {
   const [imageModels, setImageModels] = useState<string[]>([]);
   const [audioModels, setAudioModels] = useState<string[]>([]);
   const [ttsModels, setTtsModels] = useState<string[]>([]);
+  const [ttsVoices, setTtsVoices] = useState<string[]>([]);
 
   // UI state
   const [isTesting, setIsTesting] = useState(false);
@@ -93,6 +94,7 @@ export function SettingsPage({ onShowToast }: SettingsPageProps) {
       setImageModels(config.imageModels);
       setAudioModels(config.audioModels);
       setTtsModels(config.ttsModels || []);
+      setTtsVoices(config.ttsVoices || []);
       setHistoryLimit(config.historyLimit ?? 100);
       setMediaRetentionDays(config.mediaRetentionDays ?? 30);
     }
@@ -112,10 +114,20 @@ export function SettingsPage({ onShowToast }: SettingsPageProps) {
     selectedImage: string;
     selectedAudio: string;
     selectedTts: string;
+    ttsVoices: string[];
   }> => {
     setIsFetchingModels(true);
     try {
-      const allModels = await fetchModelsWithEndpoint(apiBaseUrl, apiKey || undefined);
+      // A voice failure keeps the saved list (same endpoint only) and never fails the model fetch
+      const voicesRequest = fetchVoicesWithEndpoint(apiBaseUrl, apiKey || undefined)
+        .catch((error) => {
+          console.warn('Failed to fetch TTS voices:', error);
+          return apiBaseUrl === config?.apiBaseUrl ? config.ttsVoices || [] : [];
+        });
+      const [allModels, voices] = await Promise.all([
+        fetchModelsWithEndpoint(apiBaseUrl, apiKey || undefined),
+        voicesRequest,
+      ]);
 
       // Helper function to find first matching model for pre-selection
       const findFirstMatch = (
@@ -136,6 +148,7 @@ export function SettingsPage({ onShowToast }: SettingsPageProps) {
       setImageModels(allModels);
       setAudioModels(allModels);
       setTtsModels(allModels);
+      setTtsVoices(voices);
 
       // Pre-select models using pattern matching (only if current selection is empty or not in the list)
       let selectedLlm = llmModel;
@@ -170,7 +183,7 @@ export function SettingsPage({ onShowToast }: SettingsPageProps) {
       if (showToast) {
         onShowToast('success', t.toast.modelsLoaded, t.toast.modelsLoadedCount.replace('{count}', String(allModels.length)));
       }
-      return { allModels, selectedLlm, selectedImage, selectedAudio, selectedTts };
+      return { allModels, selectedLlm, selectedImage, selectedAudio, selectedTts, ttsVoices: voices };
     } catch (error) {
       const { title, message } = parseApiError(String(error), t);
       onShowToast('error', title, message);
@@ -215,6 +228,7 @@ export function SettingsPage({ onShowToast }: SettingsPageProps) {
       let currentImageModel = imageModel;
       let currentAudioModel = audioModel;
       let currentTtsModel = ttsModel;
+      let currentTtsVoices = ttsVoices;
 
       const needsValidation = apiBaseUrl && (
         models.length === 0 ||
@@ -233,6 +247,7 @@ export function SettingsPage({ onShowToast }: SettingsPageProps) {
           currentImageModel = result.selectedImage;
           currentAudioModel = result.selectedAudio;
           currentTtsModel = result.selectedTts;
+          currentTtsVoices = result.ttsVoices;
         } catch {
           // Connection or fetch failed - show error and stop
           onShowToast('error', t.settings.api.testFailed, t.toast.verifyCredentials);
@@ -282,6 +297,7 @@ export function SettingsPage({ onShowToast }: SettingsPageProps) {
         imageModels: currentModels,
         audioModels: currentModels,
         ttsModels: currentModels,
+        ttsVoices: currentTtsVoices,
         historyLimit,
         mediaRetentionDays,
       };

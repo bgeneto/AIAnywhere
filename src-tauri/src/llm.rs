@@ -798,11 +798,9 @@ impl LlmService {
             return LlmResponse::error("Text prompt is required for Text to Speech".to_string());
         }
 
-        let model = request
-            .options
-            .get("model")
-            .map(|s| s.as_str())
-            .unwrap_or(&self.config.tts_model);
+        // Always use the model from Settings. Older history entries may still carry
+        // a "model" option, which is intentionally ignored.
+        let model = &self.config.tts_model;
 
         // Check if a TTS model is configured
         if model.is_empty() {
@@ -977,9 +975,149 @@ impl LlmService {
             .map_err(|e| format!("Failed to parse models: {}", e))
     }
 
+    /// Discover the voices offered by the server (there is no standard endpoint).
+    /// `Ok(empty)` means no voice list is offered; `Err` means we could not tell.
+    pub async fn get_voices(&self) -> Result<Vec<String>, String> {
+        let mut temporary_error = None;
+
+        // Mistral paginates with a small default, hence the explicit limit first
+        for endpoint in ["/audio/voices?limit=200", "/audio/voices", "/voices"] {
+            let url = self.build_api_url(endpoint);
+
+            if self.config.enable_debug_logging {
+                println!("--- Fetching Voices ---");
+                println!("Final URL: GET {}", url);
+            }
+
+            // Network errors and timeouts abort: the other candidates share the server
+            let response = self
+                .client
+                .get(&url)
+                .header(
+                    "Authorization",
+                    format!("Bearer {}", self.config.get_api_key()),
+                )
+                .timeout(std::time::Duration::from_secs(10))
+                .send()
+                .await
+                .map_err(|e| format!("Request failed: {}", e))?;
+
+            let status = response.status();
+            if self.config.enable_debug_logging {
+                println!("Status: {}", status);
+            }
+
+            if status.is_success() {
+                let text = response
+                    .text()
+                    .await
+                    .map_err(|e| format!("Request failed: {}", e))?;
+                let voices = serde_json::from_str::<Value>(&text)
+                    .map(|json| parse_voices(&json))
+                    .unwrap_or_default();
+                if !voices.is_empty() {
+                    return Ok(voices);
+                }
+            } else if is_temporary_failure(status) {
+                temporary_error = Some(format!("Failed to fetch voices ({})", status));
+            }
+        }
+
+        match temporary_error {
+            Some(e) => Err(e),
+            None => Ok(Vec::new()),
+        }
+    }
+
     /// Test API connection
     pub async fn test_connection(&self) -> Result<(), String> {
         self.get_models().await?;
         Ok(())
+    }
+}
+
+/// Whether a non-2xx status is an auth/temporary failure rather than "not offered"
+fn is_temporary_failure(status: reqwest::StatusCode) -> bool {
+    matches!(status.as_u16(), 401 | 403 | 408 | 429) || status.is_server_error()
+}
+
+/// Extract voice names from the various shapes returned by voice list endpoints
+fn parse_voices(json: &Value) -> Vec<String> {
+    let list = json.as_array().or_else(|| {
+        ["voices", "items", "data"]
+            .iter()
+            .find_map(|key| json.get(key)?.as_array())
+    });
+
+    let mut voices: Vec<String> = Vec::new();
+    for entry in list.into_iter().flatten() {
+        let name = match entry {
+            Value::String(s) => Some(s.trim()).filter(|s| !s.is_empty()),
+            // "slug" first: Mistral's "id" is an opaque UUID
+            _ => ["slug", "id", "voice_id", "name"].iter().find_map(|key| {
+                let s = entry.get(key)?.as_str()?.trim();
+                (!s.is_empty()).then_some(s)
+            }),
+        };
+        if let Some(name) = name {
+            if !voices.iter().any(|v| v == name) {
+                voices.push(name.to_string());
+            }
+        }
+    }
+    voices
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_parse_voices_mistral() {
+        let json = json!({"items": [{"id": "0a1b", "slug": "fr_marie_neutral", "name": "Marie"}], "page": 1, "total": 30});
+        assert_eq!(parse_voices(&json), vec!["fr_marie_neutral"]);
+    }
+
+    #[test]
+    fn test_parse_voices_kokoro() {
+        let json = json!({"voices": [{"id": "af_bella", "name": "af_bella"}], "default_voice": "af_bella"});
+        assert_eq!(parse_voices(&json), vec!["af_bella"]);
+    }
+
+    #[test]
+    fn test_parse_voices_vllm_omni() {
+        let json = json!({"voices": ["aiden", "dylan"], "uploaded_voices": []});
+        assert_eq!(parse_voices(&json), vec!["aiden", "dylan"]);
+    }
+
+    #[test]
+    fn test_parse_voices_root_array_and_dedupe() {
+        let json = json!([" b ", "a", "b", {"voice_id": "a"}, {"slug": "", "name": "c"}]);
+        assert_eq!(parse_voices(&json), vec!["b", "a", "c"]);
+    }
+
+    #[test]
+    fn test_parse_voices_garbage() {
+        for json in [
+            json!(null),
+            json!("alloy"),
+            json!({}),
+            json!({"voices": "alloy"}),
+            json!({"data": []}),
+            json!([1, null, "  ", {}, {"id": 5}]),
+        ] {
+            assert!(parse_voices(&json).is_empty(), "{}", json);
+        }
+    }
+
+    #[test]
+    fn test_is_temporary_failure() {
+        let temporary = |code| is_temporary_failure(reqwest::StatusCode::from_u16(code).unwrap());
+        for code in [401, 403, 408, 429, 500, 502, 503] {
+            assert!(temporary(code), "{}", code);
+        }
+        for code in [400, 404, 405, 422] {
+            assert!(!temporary(code), "{}", code);
+        }
     }
 }

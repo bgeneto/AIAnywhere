@@ -85,6 +85,10 @@ pub struct Configuration {
     #[serde(default)]
     pub tts_models: Vec<String>,
 
+    /// Cached list of voices discovered on the server (empty = use the defaults)
+    #[serde(default)]
+    pub tts_voices: Vec<String>,
+
     /// Maximum number of history entries to keep (0 = unlimited)
     #[serde(default = "default_history_limit")]
     pub history_limit: usize,
@@ -137,6 +141,7 @@ impl Default for Configuration {
             image_models: Vec::new(),
             audio_models: Vec::new(),
             tts_models: Vec::new(),
+            tts_voices: Vec::new(),
             history_limit: default_history_limit(),
             media_retention_days: default_media_retention_days(),
         }
@@ -241,6 +246,7 @@ pub struct ConfigurationDto {
     pub image_models: Vec<String>,
     pub audio_models: Vec<String>,
     pub tts_models: Vec<String>,
+    pub tts_voices: Vec<String>,
     pub history_limit: usize,
     pub media_retention_days: u32,
 }
@@ -263,6 +269,7 @@ impl From<&Configuration> for ConfigurationDto {
             image_models: config.image_models.clone(),
             audio_models: config.audio_models.clone(),
             tts_models: config.tts_models.clone(),
+            tts_voices: config.tts_voices.clone(),
             history_limit: config.history_limit,
             media_retention_days: config.media_retention_days,
         }

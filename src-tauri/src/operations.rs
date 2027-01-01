@@ -510,18 +510,6 @@ pub fn get_default_operations() -> Vec<Operation> {
                     default_value: "pt".to_string(),
                     required: false,
                 },
-                OperationOption {
-                    key: "model".to_string(),
-                    name: "Model".to_string(),
-                    option_type: OptionType::Select,
-                    values: vec![
-                        "tts-1".to_string(),
-                        "tts-1-hd".to_string(),
-                        "xtts".to_string(),
-                    ],
-                    default_value: "tts-1-hd".to_string(),
-                    required: true,
-                },
             ],
         },
         Operation {
@@ -605,4 +593,60 @@ pub fn get_default_operations() -> Vec<Operation> {
             ],
         },
     ]
+}
+
+/// Replace the TTS voice choices with the server's voices, if any are known
+pub fn apply_tts_voices(operations: &mut [Operation], voices: &[String]) {
+    let Some(first) = voices.first() else {
+        return;
+    };
+
+    for operation in operations
+        .iter_mut()
+        .filter(|op| op.operation_type == OperationType::TextToSpeech)
+    {
+        if let Some(option) = operation.options.iter_mut().find(|o| o.key == "voice") {
+            option.values = voices.to_vec();
+            if !voices.contains(&option.default_value) {
+                option.default_value = first.clone();
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn voice_option(voices: &[&str]) -> OperationOption {
+        let voices: Vec<String> = voices.iter().map(|v| v.to_string()).collect();
+        let mut operations = get_default_operations();
+        apply_tts_voices(&mut operations, &voices);
+        operations
+            .into_iter()
+            .find(|op| op.operation_type == OperationType::TextToSpeech)
+            .and_then(|op| op.options.into_iter().find(|o| o.key == "voice"))
+            .unwrap()
+    }
+
+    #[test]
+    fn test_apply_tts_voices_empty_keeps_defaults() {
+        let option = voice_option(&[]);
+        assert_eq!(option.values.len(), 8);
+        assert_eq!(option.default_value, "alloy");
+    }
+
+    #[test]
+    fn test_apply_tts_voices_without_alloy() {
+        let option = voice_option(&["af_bella", "am_adam"]);
+        assert_eq!(option.values, vec!["af_bella", "am_adam"]);
+        assert_eq!(option.default_value, "af_bella");
+    }
+
+    #[test]
+    fn test_apply_tts_voices_with_alloy() {
+        let option = voice_option(&["nova", "alloy"]);
+        assert_eq!(option.values, vec!["nova", "alloy"]);
+        assert_eq!(option.default_value, "alloy");
+    }
 }

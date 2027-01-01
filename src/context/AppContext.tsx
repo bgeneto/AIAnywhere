@@ -69,6 +69,7 @@ interface AppContextType {
   testConnection: () => Promise<void>;
   fetchModelsWithEndpoint: (apiBaseUrl: string, apiKey?: string) => Promise<string[]>;
   testConnectionWithEndpoint: (apiBaseUrl: string, apiKey?: string) => Promise<void>;
+  fetchVoicesWithEndpoint: (apiBaseUrl: string, apiKey?: string) => Promise<string[]>;
 }
 
 const AppContext = createContext<AppContextType | null>(null);
@@ -462,7 +463,15 @@ export function AppProvider({ children }: { children: ReactNode }) {
 
     if (operation) {
       setSelectedOperationState(operation);
-      setOperationOptions(entry.operationOptions || {});
+      const options = { ...entry.operationOptions };
+      // The available TTS voices depend on the server, so an old voice may be gone
+      if (operation.type === 'textToSpeech') {
+        const voice = operation.options.find(opt => opt.key === 'voice');
+        if (voice && !voice.values.includes(options.voice)) {
+          options.voice = voice.defaultValue;
+        }
+      }
+      setOperationOptions(options);
     }
 
     // For STT entries, the promptText contains the audio file path
@@ -515,6 +524,11 @@ export function AppProvider({ children }: { children: ReactNode }) {
     return await invoke<string[]>('get_models_with_endpoint', { apiBaseUrl, apiKey });
   }, []);
 
+  // Fetch TTS voices with custom endpoint (empty list means the server offers none)
+  const fetchVoicesWithEndpoint = useCallback(async (apiBaseUrl: string, apiKey?: string): Promise<string[]> => {
+    return await invoke<string[]>('get_voices_with_endpoint', { apiBaseUrl, apiKey });
+  }, []);
+
   // Test connection with custom endpoint
   const testConnectionWithEndpoint = useCallback(async (apiBaseUrl: string, apiKey?: string) => {
     await invoke('test_connection_with_endpoint', { apiBaseUrl, apiKey });
@@ -559,6 +573,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
     testConnection,
     fetchModelsWithEndpoint,
     testConnectionWithEndpoint,
+    fetchVoicesWithEndpoint,
   };
 
   return (

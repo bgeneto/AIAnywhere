@@ -153,6 +153,8 @@ struct SaveConfigRequest {
     image_models: Vec<String>,
     audio_models: Vec<String>,
     tts_models: Vec<String>,
+    #[serde(default)]
+    tts_voices: Vec<String>,
     history_limit: usize,
     media_retention_days: u32,
 }
@@ -178,6 +180,7 @@ async fn save_configuration(
     config.image_models = request.image_models;
     config.audio_models = request.audio_models;
     config.tts_models = request.tts_models;
+    config.tts_voices = request.tts_voices;
     config.history_limit = request.history_limit;
     config.media_retention_days = request.media_retention_days;
 
@@ -210,8 +213,11 @@ async fn update_models(
 // ============================================================================
 
 #[tauri::command]
-async fn get_operations() -> Result<Vec<Operation>, String> {
-    Ok(operations::get_default_operations())
+async fn get_operations(state: State<'_, AppState>) -> Result<Vec<Operation>, String> {
+    let config = state.config.lock().map_err(|e| e.to_string())?;
+    let mut operations = operations::get_default_operations();
+    operations::apply_tts_voices(&mut operations, &config.tts_voices);
+    Ok(operations)
 }
 
 // ============================================================================
@@ -541,12 +547,12 @@ async fn test_connection(state: State<'_, AppState>) -> Result<(), String> {
     service.test_connection().await
 }
 
-#[tauri::command]
-async fn get_models_with_endpoint(
-    state: State<'_, AppState>,
+/// Build a temporary config for an endpoint that may not be saved yet
+fn endpoint_config(
+    state: &State<'_, AppState>,
     api_base_url: String,
     api_key: Option<String>,
-) -> Result<Vec<String>, String> {
+) -> Result<Configuration, String> {
     // Get the stored config for API key if not provided
     let stored_config = {
         let config = state.config.lock().map_err(|e| e.to_string())?;
@@ -568,10 +574,29 @@ async fn get_models_with_endpoint(
         config.api_key = stored_config.api_key;
     }
 
-    let service = LlmService::new(config);
+    Ok(config)
+}
+
+#[tauri::command]
+async fn get_models_with_endpoint(
+    state: State<'_, AppState>,
+    api_base_url: String,
+    api_key: Option<String>,
+) -> Result<Vec<String>, String> {
+    let service = LlmService::new(endpoint_config(&state, api_base_url, api_key)?);
     let response = service.get_models().await?;
 
     Ok(response.data.into_iter().map(|m| m.id).collect())
+}
+
+#[tauri::command]
+async fn get_voices_with_endpoint(
+    state: State<'_, AppState>,
+    api_base_url: String,
+    api_key: Option<String>,
+) -> Result<Vec<String>, String> {
+    let service = LlmService::new(endpoint_config(&state, api_base_url, api_key)?);
+    service.get_voices().await
 }
 
 #[tauri::command]
@@ -580,28 +605,7 @@ async fn test_connection_with_endpoint(
     api_base_url: String,
     api_key: Option<String>,
 ) -> Result<(), String> {
-    // Get the stored config for API key if not provided
-    let stored_config = {
-        let config = state.config.lock().map_err(|e| e.to_string())?;
-        config.clone()
-    };
-
-    // Create a temporary config with the provided endpoint
-    let mut config = Configuration::default();
-    config.api_base_url = api_base_url;
-
-    // Use provided API key if given (as plaintext), otherwise use the stored encrypted one
-    if let Some(key) = api_key {
-        if !key.is_empty() {
-            config.plaintext_api_key = Some(key);
-        } else {
-            config.api_key = stored_config.api_key;
-        }
-    } else {
-        config.api_key = stored_config.api_key;
-    }
-
-    let service = LlmService::new(config);
+    let service = LlmService::new(endpoint_config(&state, api_base_url, api_key)?);
     service.test_connection().await
 }
 
@@ -1165,6 +1169,7 @@ pub fn run() {
             get_models_from_api,
             test_connection,
             get_models_with_endpoint,
+            get_voices_with_endpoint,
             test_connection_with_endpoint,
             // Text capture
             simulate_copy,
