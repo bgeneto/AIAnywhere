@@ -15,7 +15,7 @@ mod wayland;
 use config::{Configuration, ConfigurationDto, PasteBehavior};
 use custom_tasks::{CustomTask, CustomTaskOption, CustomTasksManager};
 use history::{HistoryEntry, HistoryManager};
-use llm::{LlmRequest, LlmResponse, LlmService};
+use llm::{fetch_image_bytes, LlmRequest, LlmResponse, LlmService};
 use operations::Operation;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
@@ -47,6 +47,11 @@ impl AppState {
 // Helper Functions
 // ============================================================================
 
+/// Shorten an image URL for logging (inline `data:` images can be megabytes long)
+fn url_for_log(url: &str) -> String {
+    url.chars().take(200).collect()
+}
+
 /// Download an image from URL and copy it to the system clipboard
 async fn copy_image_to_clipboard(
     app: &AppHandle,
@@ -58,39 +63,14 @@ async fn copy_image_to_clipboard(
     if debug_logging {
         println!(
             "[copy_image_to_clipboard] Starting download from: {}",
-            image_url
+            url_for_log(image_url)
         );
     }
 
-    // Create HTTP client
-    let client = reqwest::Client::builder()
-        .timeout(std::time::Duration::from_secs(60))
-        .build()
-        .map_err(|e| format!("Failed to create HTTP client: {}", e))?;
-
-    // Download the image
-    let response = client
-        .get(image_url)
-        .send()
-        .await
-        .map_err(|e| format!("Failed to download image: {}", e))?;
-
-    let status = response.status();
-    if !status.is_success() {
-        return Err(format!("Download failed with status: {}", status));
-    }
-
-    let bytes = response
-        .bytes()
-        .await
-        .map_err(|e| format!("Failed to read image bytes: {}", e))?;
+    let bytes = fetch_image_bytes(image_url).await?;
 
     if debug_logging {
         println!("[copy_image_to_clipboard] Downloaded {} bytes", bytes.len());
-    }
-
-    if bytes.is_empty() {
-        return Err("Downloaded image is empty".to_string());
     }
 
     // Decode the image to get RGBA data
@@ -759,49 +739,23 @@ async fn save_generated_image(
     if debug_logging {
         println!(
             "[save_generated_image] Starting download from: {}",
-            image_url
+            url_for_log(&image_url)
         );
     }
 
-    // Create HTTP client
-    let client = reqwest::Client::builder()
-        .timeout(std::time::Duration::from_secs(60))
-        .build()
-        .map_err(|e| format!("Failed to create HTTP client: {}", e))?;
-
-    // Download the image
-    let response = client
-        .get(&image_url)
-        .send()
-        .await
-        .map_err(|e| format!("Failed to download image: {}", e))?;
-
-    let status = response.status();
-    if !status.is_success() {
-        let error_text = response.text().await.unwrap_or_default();
-        return Err(format!(
-            "Download failed with status {}: {}",
-            status, error_text
-        ));
-    }
-
-    let bytes = response
-        .bytes()
-        .await
-        .map_err(|e| format!("Failed to read image bytes: {}", e))?;
+    let bytes = fetch_image_bytes(&image_url).await?;
 
     if debug_logging {
         println!("[save_generated_image] Downloaded {} bytes", bytes.len());
     }
 
-    if bytes.is_empty() {
-        return Err("Downloaded image is empty".to_string());
-    }
-
     // Determine format from URL or default to png
-    let format = if image_url.contains(".jpg") || image_url.contains(".jpeg") {
+    let format = if image_url.contains(".jpg")
+        || image_url.contains(".jpeg")
+        || image_url.starts_with("data:image/jpeg")
+    {
         "jpg"
-    } else if image_url.contains(".webp") {
+    } else if image_url.contains(".webp") || image_url.starts_with("data:image/webp") {
         "webp"
     } else {
         "png"
@@ -854,68 +808,19 @@ async fn download_and_save_image(
 
     if debug_logging {
         println!("[download_and_save_image] Starting download...");
-        println!("[download_and_save_image] URL: {}", image_url);
+        println!("[download_and_save_image] URL: {}", url_for_log(&image_url));
         println!("[download_and_save_image] Save path: {}", save_path);
     }
 
-    // Create HTTP client with timeout
-    let client = reqwest::Client::builder()
-        .timeout(std::time::Duration::from_secs(60))
-        .build()
-        .map_err(|e| {
-            let err = format!("Failed to create HTTP client: {}", e);
-            if debug_logging {
-                println!("[download_and_save_image] Error: {}", err);
-            }
-            err
-        })?;
-
-    // Download the image
-    if debug_logging {
-        println!("[download_and_save_image] Sending GET request...");
-    }
-
-    let response = client.get(&image_url).send().await.map_err(|e| {
-        let err = format!("Failed to download image: {}", e);
+    let bytes = fetch_image_bytes(&image_url).await.map_err(|err| {
         if debug_logging {
-            println!("[download_and_save_image] Request error: {}", err);
-        }
-        err
-    })?;
-
-    let status = response.status();
-    if debug_logging {
-        println!("[download_and_save_image] Response status: {}", status);
-    }
-
-    if !status.is_success() {
-        let error_text = response.text().await.unwrap_or_default();
-        let err = format!("Download failed with status {}: {}", status, error_text);
-        if debug_logging {
-            println!("[download_and_save_image] Error response: {}", err);
-        }
-        return Err(err);
-    }
-
-    // Get the image bytes
-    let bytes = response.bytes().await.map_err(|e| {
-        let err = format!("Failed to read image bytes: {}", e);
-        if debug_logging {
-            println!("[download_and_save_image] Error reading bytes: {}", err);
+            println!("[download_and_save_image] Error: {}", err);
         }
         err
     })?;
 
     if debug_logging {
         println!("[download_and_save_image] Downloaded {} bytes", bytes.len());
-    }
-
-    if bytes.is_empty() {
-        let err = "Downloaded image is empty (0 bytes)".to_string();
-        if debug_logging {
-            println!("[download_and_save_image] Error: {}", err);
-        }
-        return Err(err);
     }
 
     // Write to file

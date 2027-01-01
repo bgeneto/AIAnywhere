@@ -315,9 +315,9 @@ pub fn get_default_operations() -> Vec<Operation> {
                         "1248x832 (3:2 Landscape)".to_string(),
                         "1344x896 (3:2 Landscape)".to_string(),
                         "768x1024 (3:4 Portrait)".to_string(),
-                        "936x1248 (3:4 Portrait)".to_string(),
+                        "960x1280 (3:4 Portrait)".to_string(),
                         "1024x768 (4:3 Landscape)".to_string(),
-                        "1248x936 (4:3 Landscape)".to_string(),
+                        "1280x960 (4:3 Landscape)".to_string(),
                     ],
                     default_value: "512x768 (2:3 Portrait)".to_string(),
                     required: true,
@@ -627,6 +627,23 @@ mod tests {
             .find(|op| op.operation_type == OperationType::TextToSpeech)
             .and_then(|op| op.options.into_iter().find(|o| o.key == "voice"))
             .unwrap()
+    }
+
+    #[test]
+    fn test_image_sizes_fit_flux_limits() {
+        let operations = get_default_operations();
+        let size = operations
+            .iter()
+            .find(|op| op.operation_type == OperationType::ImageGeneration)
+            .and_then(|op| op.options.iter().find(|o| o.key == "size"))
+            .unwrap();
+        for value in &size.values {
+            let dimensions = crate::text::extract_size_dimensions(value);
+            let (width, height) = dimensions.split_once('x').unwrap();
+            let (width, height): (u32, u32) = (width.parse().unwrap(), height.parse().unwrap());
+            assert!(width % 16 == 0 && height % 16 == 0, "{}", value);
+            assert!(width * height <= 1_572_864, "{}", value);
+        }
     }
 
     #[test]

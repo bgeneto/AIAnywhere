@@ -1,6 +1,7 @@
 //! LLM Service module for AI Anywhere
 //! Handles all AI API communication with OpenAI-compatible endpoints
 
+use base64::{engine::general_purpose::STANDARD, Engine as _};
 use futures_util::StreamExt;
 use reqwest::multipart;
 use serde::{Deserialize, Serialize};
@@ -107,9 +108,15 @@ impl LlmResponse {
     }
 
     pub fn image(url: String) -> Self {
+        // `content` ends up in the history, so keep inline image data out of it
+        let content = if url.starts_with("data:") {
+            "Image generated successfully".to_string()
+        } else {
+            url.clone()
+        };
         Self {
             success: true,
-            content: Some(url.clone()),
+            content: Some(content),
             is_image: true,
             image_url: Some(url),
             ..Default::default()
@@ -649,10 +656,11 @@ impl LlmService {
                 let json: Result<Value, _> = serde_json::from_str(&text);
                 match json {
                     Ok(data) => {
-                        if let Some(url) = data["data"][0]["url"].as_str() {
-                            LlmResponse::image(url.to_string())
+                        if let Some(url) = parse_image_url(&data) {
+                            LlmResponse::image(url)
                         } else {
-                            LlmResponse::error("No image URL in response".to_string())
+                            let preview: String = text.chars().take(300).collect();
+                            LlmResponse::error(format!("No image in response: {}", preview))
                         }
                     }
                     Err(e) => LlmResponse::error(format!("Failed to parse response: {}", e)),
@@ -1036,6 +1044,79 @@ impl LlmService {
     }
 }
 
+/// Get the generated image as a URL. Servers may ignore `response_format` and
+/// return the image inline (`b64_json`), which becomes a `data:` URL.
+fn parse_image_url(json: &Value) -> Option<String> {
+    let image = &json["data"][0];
+    let text = |key: &str| image[key].as_str().map(str::trim).filter(|s| !s.is_empty());
+
+    if let Some(url) = text("url") {
+        return Some(url.to_string());
+    }
+
+    let data = text("b64_json")?;
+    if data.starts_with("data:") {
+        return Some(data.to_string());
+    }
+    // Recognise the format from the encoded magic bytes
+    let mime = if data.starts_with("/9j/") {
+        "image/jpeg"
+    } else if data.starts_with("UklGR") {
+        "image/webp"
+    } else {
+        "image/png"
+    };
+    Some(format!("data:{};base64,{}", mime, data))
+}
+
+/// Get the bytes of a generated image from its http(s) or `data:` URL
+pub async fn fetch_image_bytes(image_url: &str) -> Result<Vec<u8>, String> {
+    let bytes = if image_url.starts_with("data:") {
+        decode_data_url(image_url)?
+    } else {
+        let client = reqwest::Client::builder()
+            .timeout(std::time::Duration::from_secs(60))
+            .build()
+            .map_err(|e| format!("Failed to create HTTP client: {}", e))?;
+
+        let response = client
+            .get(image_url)
+            .send()
+            .await
+            .map_err(|e| format!("Failed to download image: {}", e))?;
+
+        let status = response.status();
+        if !status.is_success() {
+            let error_text = response.text().await.unwrap_or_default();
+            return Err(format!(
+                "Download failed with status {}: {}",
+                status, error_text
+            ));
+        }
+
+        response
+            .bytes()
+            .await
+            .map_err(|e| format!("Failed to read image bytes: {}", e))?
+            .to_vec()
+    };
+
+    if bytes.is_empty() {
+        return Err("Downloaded image is empty".to_string());
+    }
+    Ok(bytes)
+}
+
+fn decode_data_url(url: &str) -> Result<Vec<u8>, String> {
+    let (_, data) = url
+        .split_once(";base64,")
+        .ok_or_else(|| "Unsupported image data URL".to_string())?;
+    let data: String = data.split_whitespace().collect();
+    STANDARD
+        .decode(data)
+        .map_err(|e| format!("Failed to decode image data: {}", e))
+}
+
 /// Whether a non-2xx status is an auth/temporary failure rather than "not offered"
 fn is_temporary_failure(status: reqwest::StatusCode) -> bool {
     matches!(status.as_u16(), 401 | 403 | 408 | 429) || status.is_server_error()
@@ -1108,6 +1189,48 @@ mod tests {
         ] {
             assert!(parse_voices(&json).is_empty(), "{}", json);
         }
+    }
+
+    #[test]
+    fn test_parse_image_url() {
+        let parse = |image: Value| parse_image_url(&json!({ "data": [image] }));
+        let some = |s: &str| Some(s.to_string());
+
+        assert_eq!(
+            parse(json!({"url": "https://x/a.png", "b64_json": null})),
+            some("https://x/a.png")
+        );
+        assert_eq!(
+            parse(json!({"url": null, "b64_json": "iVBORw0K"})),
+            some("data:image/png;base64,iVBORw0K")
+        );
+        assert_eq!(
+            parse(json!({"url": "", "b64_json": "/9j/4AAQ"})),
+            some("data:image/jpeg;base64,/9j/4AAQ")
+        );
+        assert_eq!(
+            parse(json!({"b64_json": "data:image/webp;base64,UklGRg=="})),
+            some("data:image/webp;base64,UklGRg==")
+        );
+        assert_eq!(parse(json!({"url": null, "b64_json": null})), None);
+        assert_eq!(parse_image_url(&json!({"data": []})), None);
+    }
+
+    #[test]
+    fn test_decode_data_url() {
+        assert_eq!(
+            decode_data_url("data:image/png;base64,aGVs\nbG8=").unwrap(),
+            b"hello"
+        );
+        assert!(decode_data_url("data:image/png;base64,***").is_err());
+        assert!(decode_data_url("data:text/plain,hello").is_err());
+    }
+
+    #[test]
+    fn test_inline_image_stays_out_of_content() {
+        let response = LlmResponse::image("data:image/png;base64,iVBORw0K".to_string());
+        assert!(!response.content.unwrap().contains("base64"));
+        assert!(response.image_url.unwrap().starts_with("data:"));
     }
 
     #[test]
