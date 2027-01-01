@@ -12,6 +12,7 @@ import {
   CustomTask,
   HistoryEntry,
 } from '../types';
+import { applyModelVoices } from '../utils/ttsVoices';
 
 interface AppContextType {
   // Configuration
@@ -153,7 +154,11 @@ export function AppProvider({ children }: { children: ReactNode }) {
       const cfg = await invoke<Configuration>('get_configuration');
       setConfig(cfg);
 
-      const ops = await invoke<Operation[]>('get_operations');
+      const ops = applyModelVoices(
+        await invoke<Operation[]>('get_operations'),
+        cfg.ttsModel,
+        cfg.ttsVoices || []
+      );
       setOperations(ops);
 
       // Load custom tasks

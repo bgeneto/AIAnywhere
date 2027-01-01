@@ -53,12 +53,13 @@ export function parseApiError(error: string | undefined | null, t: Translations)
     return { title: t.toast.apiForbiddenError, message: t.toast.apiForbiddenErrorDesc };
   }
 
-  // 404 Not Found - Endpoint not found
+  // 404 Not Found - URL, model or voice; the server's own message tells which one
   if (statusCode === 404 || 
       lowerError.includes('not found') || 
       lowerError.includes('no such') ||
       lowerError.includes('does not exist')) {
-    return { title: t.toast.apiNotFoundError, message: t.toast.apiNotFoundErrorDesc };
+    const detail = (error.match(/"message"\s*:\s*"((?:[^"\\]|\\.)*)"/)?.[1] ?? error).slice(0, 250);
+    return { title: t.toast.apiNotFoundError, message: `${t.toast.apiNotFoundErrorDesc} (${detail})` };
   }
 
   // 405 Method Not Allowed - Feature not supported by provider

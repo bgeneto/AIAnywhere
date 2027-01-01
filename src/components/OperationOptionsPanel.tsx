@@ -1,6 +1,7 @@
 import { useApp } from '../context/AppContext';
 import { useI18n } from '../i18n';
 import { OperationOption } from '../types';
+import { getVoiceLabel } from '../utils/ttsVoices';
 
 // Mapping from option keys to translation keys
 const optionKeyToTranslationKey: Record<string, string> = {
@@ -217,6 +218,11 @@ export function OperationOptionsPanel() {
       if (langKey && t.operationOptions.languages[langKey]) {
         return t.operationOptions.languages[langKey];
       }
+    }
+    
+    // Voice IDs (for TTS)
+    if (option.key === 'voice') {
+      return getVoiceLabel(value);
     }
     
     return value;
